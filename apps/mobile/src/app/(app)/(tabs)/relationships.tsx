@@ -1,41 +1,159 @@
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, View } from 'react-native';
+import { router } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
+import { useGmailActions } from '@/features/gmail/use-gmail';
+import { RelationshipCard } from '@/features/relationships/relationship-card';
+import { useRelationships, type RelationshipDoc } from '@/features/relationships/use-relationships';
+import { useUserDoc } from '@/features/user/use-user-doc';
 import { useTheme } from '@/hooks/use-theme';
+
+function Section({ title, items }: { title: string; items: RelationshipDoc[] }) {
+  if (items.length === 0) return null;
+  return (
+    <View style={styles.section}>
+      <ThemedText type="caption" themeColor="textTertiary" style={styles.sectionTitle}>
+        {title.toUpperCase()}
+      </ThemedText>
+      <View style={styles.list}>
+        {items.map((rel) => (
+          <Pressable
+            key={rel.id}
+            accessibilityRole="button"
+            accessibilityLabel={`${rel.orgName} details`}
+            onPress={() => router.push(`/relationship/${rel.id}`)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
+          >
+            <RelationshipCard relationship={rel} />
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
 
 export default function RelationshipsScreen() {
   const theme = useTheme();
+  const { relationships, loading } = useRelationships();
+  const { userDoc } = useUserDoc();
+  const { syncNow } = useGmailActions();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const gmailConnected = userDoc?.gmail?.connected === true;
+
+  const onRefresh = useCallback(async () => {
+    if (!gmailConnected) return;
+    setRefreshing(true);
+    try {
+      await syncNow();
+    } catch (err) {
+      console.warn('[relationships] refresh failed', err);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [gmailConnected, syncNow]);
+
+  const needsReview = relationships.filter(
+    (r) => r.status === 'likely' || r.status === 'needs_review',
+  );
+  const watching = relationships.filter((r) => r.status === 'confirmed');
+  const paused = relationships.filter((r) => r.status === 'paused');
+  const visible = needsReview.length + watching.length + paused.length;
 
   return (
-    <Screen withTabBar>
-      <View style={styles.header}>
-        <ThemedText type="display">Services</ThemedText>
-        <ThemedText themeColor="textSecondary">
-          The subscriptions and services we watch for you.
-        </ThemedText>
+    <Screen
+      withTabBar
+      refreshControl={
+        gmailConnected ? (
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />
+        ) : undefined
+      }
+    >
+      <View style={styles.headerRow}>
+        <View style={styles.headerText}>
+          <ThemedText type="display">Services</ThemedText>
+          <ThemedText themeColor="textSecondary">
+            {watching.length > 0
+              ? `Watching ${watching.length} service${watching.length === 1 ? '' : 's'}.`
+              : 'The subscriptions and services we watch for you.'}
+          </ThemedText>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add a service"
+          onPress={() => router.push('/relationship/new')}
+          style={({ pressed }) => [
+            styles.addButton,
+            { backgroundColor: theme.accent, opacity: pressed ? 0.85 : 1 },
+          ]}
+        >
+          <Ionicons name="add" size={26} color={theme.onAccent} />
+        </Pressable>
       </View>
 
-      <Card style={styles.empty}>
-        <Ionicons name="card-outline" size={32} color={theme.textTertiary} />
-        <ThemedText type="heading">No services yet</ThemedText>
-        <ThemedText themeColor="textSecondary" style={styles.centerText}>
-          Connect Gmail to discover your subscriptions automatically, or add one manually.
-        </ThemedText>
-      </Card>
+      {visible === 0 && !loading ? (
+        <Card style={styles.empty}>
+          <Ionicons name="card-outline" size={32} color={theme.textTertiary} />
+          <ThemedText type="heading">No services yet</ThemedText>
+          <ThemedText themeColor="textSecondary" style={styles.centerText}>
+            Connect Gmail to discover your subscriptions automatically, or add one manually.
+          </ThemedText>
+          <View style={styles.emptyActions}>
+            {!gmailConnected ? (
+              <Button
+                title="Connect Gmail"
+                variant="secondary"
+                onPress={() => router.push('/onboarding/connect')}
+              />
+            ) : null}
+            <Button
+              title="Add manually"
+              variant="ghost"
+              onPress={() => router.push('/relationship/new')}
+            />
+          </View>
+        </Card>
+      ) : (
+        <>
+          <Section title="Needs your review" items={needsReview} />
+          <Section title="Watching" items={watching} />
+          <Section title="Paused" items={paused} />
+        </>
+      )}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  header: { gap: Spacing.one, marginTop: Spacing.two },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: Spacing.three,
+    marginTop: Spacing.two,
+  },
+  headerText: { flex: 1, gap: Spacing.one },
+  addButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  section: { gap: Spacing.two },
+  sectionTitle: { marginLeft: Spacing.one },
+  list: { gap: Spacing.two },
   empty: {
     alignItems: 'center',
     paddingVertical: Spacing.five,
     gap: Spacing.two,
   },
+  emptyActions: { gap: Spacing.two, alignSelf: 'stretch', marginTop: Spacing.two },
   centerText: { textAlign: 'center' },
 });

@@ -63,3 +63,24 @@ A running log, per phase. Newest entries at the bottom of each section.
 - **Confidence policy**: ≥0.85 → 'likely', below → 'needs_review'; multiple
   independent emails for the same identity add a +0.05 boost. Only user
   approval produces 'confirmed'.
+
+## Phase 3 — Relationships UI + Organization Registry
+
+- **Admin interface lives inside the Expo web app** (`/admin` routes) instead of
+  a separate web project: one codebase, one design system, and the web build
+  already exists. Gating is a Firebase custom claim checked client-side for
+  navigation and enforced server-side by Firestore rules.
+- **Registry writes go straight from the admin client to Firestore** (rules
+  allow admin-claim tokens). No dedicated admin API needed for the MVP; if
+  registry edits later need side effects, a callable can wrap the same writes.
+- **Seed data is code** (`scripts/registry-data.mjs`): a hand-curated list of
+  12 consumer organizations with products, plans, aliases, and official
+  pricing/terms/cancellation URLs. Idempotent merge-writes; emulator-aware.
+- **Statuses**: 'Confirmed' (user-approved), 'Likely' (high-confidence
+  extraction), 'Needs review' (low confidence), plus 'Paused' and rejected
+  tombstones. The Services tab groups by these; approval always requires the
+  user's tap.
+- **Pull-to-refresh on Services triggers a real incremental Gmail sync** when
+  connected — refreshed data, not a fake spinner.
+- **No native pickers**: ChipSelect (custom chips) keeps forms identical across
+  iOS/Android/web and avoids another dependency.

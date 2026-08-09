@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
+import { useAdminClaim } from '@/features/admin/use-admin';
 import { useAuth } from '@/features/auth/auth-context';
 import { useGmailActions, useGmailConnect } from '@/features/gmail/use-gmail';
 import { useUserDoc } from '@/features/user/use-user-doc';
@@ -31,6 +32,7 @@ export default function SettingsScreen() {
   const theme = useTheme();
   const gmailConnect = useGmailConnect();
   const gmailActions = useGmailActions();
+  const { isAdmin } = useAdminClaim();
   const [disconnecting, setDisconnecting] = useState(false);
 
   const gmail = userDoc?.gmail;
@@ -126,6 +128,20 @@ export default function SettingsScreen() {
           onPress={() => router.push('/onboarding')}
         />
       </Card>
+
+      {isAdmin ? (
+        <Card>
+          <ThemedText type="subtitle">Admin</ThemedText>
+          <ThemedText type="small" themeColor="textSecondary">
+            Manage the organizations, products, and official pages Affects You monitors.
+          </ThemedText>
+          <Button
+            title="Open registry admin"
+            variant="secondary"
+            onPress={() => router.push('/admin')}
+          />
+        </Card>
+      ) : null}
 
       <Button title="Sign out" variant="ghost" onPress={() => signOutUser()} />
     </Screen>
