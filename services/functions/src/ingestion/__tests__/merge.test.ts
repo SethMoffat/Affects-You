@@ -549,6 +549,48 @@ describe('duplicate folding (refined delivery)', () => {
     expect(merged[0]!.status).toBe('needs_review'); // 0.82, no boost
   });
 
+  it('price veto: a subset-named plan at a different price never folds (QA sim finding)', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Netflix', product: '', plan: 'Standard', price: 15.49 }, 'a', days(200)),
+        item(
+          { organization: 'Netflix', product: '', plan: 'Standard with ads', price: 6.99 },
+          'b',
+          days(5),
+        ),
+        item(
+          { organization: 'Netflix', product: '', plan: 'Standard with ads', price: 6.99 },
+          'c',
+          days(35),
+        ),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged.find((m) => m.planKey === 'standard')?.status).toBe('ended'); // stale
+  });
+
+  it('price tiebreak: variant receipts join the sibling with the SAME price (QA sim finding)', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Spotify', product: '', plan: 'Premium', price: 11.99 }, 'v1', days(4)),
+        item(
+          { organization: 'Spotify', product: '', plan: 'Premium Individual', price: 11.99 },
+          'i1',
+          days(35),
+        ),
+        item({ organization: 'Spotify', product: '', plan: 'Premium Duo', price: 16.99 }, 'd1', days(10)),
+        item({ organization: 'Spotify', product: '', plan: 'Premium Duo', price: 16.99 }, 'd2', days(40)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(2);
+    const individual = merged.find((m) => m.planKey === 'premium individual');
+    expect(individual?.evidence).toHaveLength(2); // variant receipt joined here
+  });
+
   it('numeric tiers never merge by containment ("tier 1" vs "tier 12")', () => {
     const merged = mergeExtractions(
       [

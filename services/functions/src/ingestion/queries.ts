@@ -55,6 +55,12 @@ const SUBJECT_SIGNALS = [
   /trial/i,
   /welcome to/i,
   /you.?ve joined/i,
+  // Cancellation confirmations are first-class lifecycle evidence, but their
+  // subjects often carry no billing word at all ("Sorry to see you go").
+  /cancel/i,
+  /sorry to see you go/i,
+  /has ended/i,
+  /\bgoodbye\b/i,
 ];
 
 /** Subjects that match search terms but are clearly not consumer billing. */
@@ -115,7 +121,7 @@ const CANCELLATION_BODY_RE =
  * subscription/membership is active" confirmation counts on its own.
  */
 const SUBSCRIPTION_CONFIRMATION_RE =
-  /(your|the)\s.{0,24}?(subscription|membership|plan|trial)(\sto\s.{0,30}?)?\s(is|has been|was)\s(now\s)?(active|confirmed|created|started|activated|upgraded|renewed)|welcome to your (new )?(subscription|membership|plan)|thanks for (joining|subscribing)|you.?ve joined|you('|’)?re now subscribed|you are now subscribed/i;
+  /(your|the)\s.{0,44}?(subscription|membership|plan|trial)(\sto\s.{0,30}?)?\s(is|has been|was)\s(now\s)?(active|confirmed|created|started|activated|upgraded|renewed)|welcome to your (new )?(subscription|membership|plan)|thanks for (joining|subscribing)|you.?ve joined|you('|’)?re now subscribed|you are now subscribed/i;
 
 /**
  * Free things that are NOT service subscriptions — a confirmation that

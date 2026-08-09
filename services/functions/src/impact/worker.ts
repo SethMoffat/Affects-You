@@ -235,7 +235,7 @@ export async function processChangeEvent(changeEventId: string): Promise<number>
       matchMethod = 'ai';
     }
 
-    const delta = computeDelta(changeEvent, relationship);
+    const delta = computeDelta(changeEvent, relationship, context.planAliases);
     const copy = composeImpactCopy(changeEvent, relationship, { reason }, delta);
 
     const impactId = deterministicId('imp', relationship.userId, changeEvent.id, relationship.id);

@@ -97,6 +97,18 @@ function newestDate(g: Group): number {
   return g.items.reduce((max, i) => Math.max(max, i.evidence.messageDate ?? 0), 0);
 }
 
+function groupPrices(g: Group): Set<number> {
+  return new Set(
+    g.items
+      .map((i) => i.extraction.price)
+      .filter((p): p is number => typeof p === 'number'),
+  );
+}
+
+function pricesIntersect(a: Set<number>, b: Set<number>): boolean {
+  return [...a].some((p) => b.has(p));
+}
+
 /** Resolve one extraction to normalized identity keys (org alias-resolved). */
 function identityKeys(
   ex: ExtractedSubscription,
@@ -170,19 +182,40 @@ function consolidateGroups(groups: Group[]): Group[] {
           groupFoldsInto(group, other),
       );
       if (hosts.length === 0) continue;
+      const myPrices = groupPrices(group);
       let target: Group | undefined;
       if (hosts.length === 1) {
         target = hosts[0];
+        // Price veto: a strictly-subset PLAN name with a completely different
+        // price is a different plan, not a name variant — "Standard" at
+        // $15.49 must not fold into "Standard with ads" at $6.99.
+        if (
+          target &&
+          group.planKey !== '' &&
+          group.planKey !== target.planKey &&
+          myPrices.size > 0
+        ) {
+          const hostPrices = groupPrices(target);
+          if (hostPrices.size > 0 && !pricesIntersect(myPrices, hostPrices)) {
+            target = undefined;
+          }
+        }
       } else {
-        // Several eligible hosts are fine only if they all fold into one of
-        // them anyway (name variants of one subscription). Otherwise the
-        // destination is ambiguous — stand alone.
+        // Several eligible hosts are fine when they all fold into one of
+        // them anyway (name variants of one subscription)…
         const terminals = hosts.filter((h) =>
           hosts.every((o) => o === h || groupFoldsInto(o, h)),
         );
         target = terminals.sort(
           (a, b) => b.items.length - a.items.length || newestDate(b) - newestDate(a),
         )[0];
+        // …or when the group's own PRICE names exactly one of them:
+        // "Premium" receipts at $11.99 belong to Premium Individual ($11.99),
+        // not Premium Duo ($16.99).
+        if (!target && myPrices.size > 0) {
+          const byPrice = hosts.filter((h) => pricesIntersect(myPrices, groupPrices(h)));
+          if (byPrice.length === 1) target = byPrice[0];
+        }
       }
       if (!target) continue;
       target.items.push(...group.items);
@@ -560,8 +593,8 @@ export function consolidateExisting(existing: Relationship[]): ExistingMerge[] {
 
     // Ambiguous destination (two mutually-incompatible more-detailed
     // siblings) → leave the doc alone; merging into the wrong one deletes
-    // real data. Several hosts are fine only when they're name-variants of
-    // each other anyway.
+    // real data. Several hosts are fine when they're name-variants of each
+    // other anyway, or when the duplicate's own PRICE names exactly one.
     let host: Relationship | undefined;
     if (hosts.length === 1) {
       host = hosts[0];
@@ -569,16 +602,20 @@ export function consolidateExisting(existing: Relationship[]): ExistingMerge[] {
       const mutuallyVariant = hosts.every((a) =>
         hosts.every((b) => a === b || relsMutuallyCompatible(a, b)),
       );
-      if (!mutuallyVariant) continue;
-      const rank = (r: Relationship): number =>
-        r.status === 'confirmed' || r.status === 'paused' ? 2 : isMachineOwned(r.status) ? 1 : 0;
-      host = hosts.sort(
-        (a, b) =>
-          rank(b) - rank(a) ||
-          specificity(relProductKey(b), b.planKey) - specificity(relProductKey(a), a.planKey) ||
-          b.evidence.length - a.evidence.length ||
-          b.updatedAt - a.updatedAt,
-      )[0];
+      if (mutuallyVariant) {
+        const rank = (r: Relationship): number =>
+          r.status === 'confirmed' || r.status === 'paused' ? 2 : isMachineOwned(r.status) ? 1 : 0;
+        host = hosts.sort(
+          (a, b) =>
+            rank(b) - rank(a) ||
+            specificity(relProductKey(b), b.planKey) - specificity(relProductKey(a), a.planKey) ||
+            b.evidence.length - a.evidence.length ||
+            b.updatedAt - a.updatedAt,
+        )[0];
+      } else if (dup.price !== undefined) {
+        const byPrice = hosts.filter((h) => h.price === dup.price);
+        if (byPrice.length === 1) host = byPrice[0];
+      }
     }
     if (!host) continue;
 

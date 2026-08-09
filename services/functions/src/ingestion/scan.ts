@@ -51,7 +51,11 @@ import {
   type ExtractionWithEvidence,
   type RelationshipCandidate,
 } from './merge';
-import { mergeProcessedIds } from './processed';
+import {
+  MAX_EXTRACTION_ATTEMPTS,
+  mergeFailedCounts,
+  mergeProcessedIds,
+} from './processed';
 import {
   dedupeMessageIds,
   GMAIL_SEARCH_QUERIES,
@@ -133,6 +137,13 @@ export interface ScanStats {
   skipped: number;
   /** Message ids skipped because a previous scan already extracted them. */
   alreadyProcessed: number;
+  /**
+   * True when a volume cap truncated this scan — more unprocessed mail
+   * remains and a follow-up scan should be enqueued. Without this, busy
+   * inboxes would permanently miss whatever sorted behind the cap (welcome
+   * emails, i.e. free subscriptions, are the last search priority).
+   */
+  capped: boolean;
   /** Stored duplicate docs folded into their canonical twin. */
   consolidated: number;
   /** Curation changes applied (status flips, notes, merges). */
@@ -142,19 +153,36 @@ export interface ScanStats {
 const processedLedgerRef = (uid: string) =>
   db.collection(COL.gmailMeta(uid)).doc('processedMessages');
 
-async function loadProcessedIds(uid: string): Promise<string[]> {
-  const snap = await processedLedgerRef(uid).get();
-  const ids = snap.data()?.ids;
-  return Array.isArray(ids) ? (ids as string[]) : [];
+interface ProcessedLedger {
+  ids: string[];
+  /** Extraction failure counts — ids at MAX_EXTRACTION_ATTEMPTS stop retrying. */
+  failed: Record<string, number>;
 }
 
-async function recordProcessedIds(uid: string, added: string[]): Promise<void> {
-  if (added.length === 0) return;
+async function loadProcessedLedger(uid: string): Promise<ProcessedLedger> {
+  const snap = await processedLedgerRef(uid).get();
+  const data = snap.data();
+  return {
+    ids: Array.isArray(data?.ids) ? (data.ids as string[]) : [],
+    failed:
+      data?.failed && typeof data.failed === 'object'
+        ? (data.failed as Record<string, number>)
+        : {},
+  };
+}
+
+async function recordProcessedIds(
+  uid: string,
+  added: string[],
+  failedIds: string[],
+): Promise<void> {
+  if (added.length === 0 && failedIds.length === 0) return;
   // Plain read-modify-write: a lost race only forgets a few ids, and the
   // worst case of forgetting is one redundant re-extraction later.
-  const existing = await loadProcessedIds(uid);
+  const existing = await loadProcessedLedger(uid);
   await processedLedgerRef(uid).set({
-    ids: mergeProcessedIds(existing, added),
+    ids: mergeProcessedIds(existing.ids, added),
+    failed: mergeFailedCounts(existing.failed, failedIds),
     updatedAt: now(),
   });
 }
@@ -176,20 +204,27 @@ export async function processMessages(
     updated: 0,
     skipped: 0,
     alreadyProcessed: 0,
+    capped: false,
     consolidated: 0,
     curated: 0,
   };
 
   // Step 1.5: skip every message a previous scan already judged with the
-  // model — ids recorded in the ledger plus ids living as evidence on stored
-  // relationships. A rescan of an unchanged inbox costs ~zero AI calls.
+  // model — ids recorded in the ledger, ids living as evidence on stored
+  // relationships, and ids that failed extraction too many times. A rescan
+  // of an unchanged inbox costs ~zero AI calls.
   const existing = await loadExistingRelationships(uid);
-  const known = new Set<string>(await loadProcessedIds(uid));
+  const ledger = await loadProcessedLedger(uid);
+  const known = new Set<string>(ledger.ids);
+  for (const [id, count] of Object.entries(ledger.failed)) {
+    if (count >= MAX_EXTRACTION_ATTEMPTS) known.add(id);
+  }
   for (const rel of existing) {
     for (const ev of rel.evidence) known.add(ev.gmailMessageId);
   }
   const freshIds = messageIds.filter((id) => !known.has(id));
   stats.alreadyProcessed = messageIds.length - freshIds.length;
+  if (freshIds.length > MAX_METADATA_FETCHES) stats.capped = true;
 
   // Step 2: metadata prefilter.
   const metas = (
@@ -213,13 +248,19 @@ export async function processMessages(
     meta: (typeof passingMeta)[number];
     focused: string;
   }> = [];
-  for (const meta of passingMeta.slice(0, MAX_FULL_FETCHES)) {
+  if (passingMeta.length > MAX_FULL_FETCHES) stats.capped = true;
+  const fullFetchList = passingMeta.slice(0, MAX_FULL_FETCHES);
+  for (let i = 0; i < fullFetchList.length; i++) {
+    const meta = fullFetchList[i]!;
     const full = await getMessageFull(gmail, meta.id);
     if (!full?.payload) continue;
     const text = extractEmailText(full.payload as never);
     if (!passesBodyFilter(text)) continue;
     prepared.push({ meta, focused: focusRelevantContent(text) });
-    if (prepared.length >= MAX_GEMINI_EXTRACTIONS) break;
+    if (prepared.length >= MAX_GEMINI_EXTRACTIONS) {
+      if (i < fullFetchList.length - 1) stats.capped = true;
+      break;
+    }
   }
 
   // Step 4: Gemini extraction, bounded concurrency, schema-validated.
@@ -227,8 +268,10 @@ export async function processMessages(
   const model = GEMINI_EXTRACTION_MODEL.value();
   const extractions: ExtractionWithEvidence[] = [];
   // Ids whose extraction RETURNED (even "no subscriptions") — recorded in the
-  // ledger so they're never paid for again. Transport failures stay retryable.
+  // ledger so they're never paid for again. Failures get a bounded number of
+  // retries across scans, then stop costing money too.
   const judgedIds: string[] = [];
+  const failedIds: string[] = [];
 
   await mapConcurrent(prepared, EXTRACTION_CONCURRENCY, async ({ meta, focused }) => {
     const senderDomain = (meta.from.match(/<([^>]+)>/)?.[1] ?? meta.from).split('@')[1] ?? '';
@@ -240,7 +283,10 @@ export async function processMessages(
       date: new Date(meta.internalDate).toISOString().slice(0, 10),
       body: focused,
     });
-    if (!result) return;
+    if (!result) {
+      failedIds.push(meta.id);
+      return;
+    }
     judgedIds.push(meta.id);
     stats.emailsExtracted += 1;
     const evidence: RelationshipEvidence = {
@@ -256,7 +302,7 @@ export async function processMessages(
     }
   });
 
-  await recordProcessedIds(uid, judgedIds);
+  await recordProcessedIds(uid, judgedIds, failedIds);
 
   // Steps 5-7: merge, resolve against registry, diff against existing
   // (loaded in step 1.5 — nothing has written relationships since).
@@ -556,7 +602,10 @@ export const onGmailScan = onMessagePublished(
       await db
         .collection(COL.users)
         .doc(uid)
-        .set({ gmail: { scanStatus: 'scanning' }, updatedAt: now() }, { merge: true });
+        .set(
+          { gmail: { scanStatus: 'scanning', scanStartedAt: now() }, updatedAt: now() },
+          { merge: true },
+        );
 
       // Step 1: targeted searches, deduped.
       const lists = await Promise.all(
@@ -588,6 +637,14 @@ export const onGmailScan = onMessagePublished(
       await audit('gmail.scan.completed', { userId: uid, ...stats });
       await completeJob(jobId);
       log.info('gmail scan complete', { uid, ...stats });
+
+      // Volume caps truncated this pass — sweep the remainder. The ledger
+      // shrinks the fresh set every round, so this always terminates; only
+      // continue while rounds are actually making progress.
+      if (stats.capped && stats.emailsExtracted > 0) {
+        await enqueueScan(uid);
+        log.info('gmail scan continuation enqueued', { uid });
+      }
     } catch (err) {
       await db
         .collection(COL.users)
@@ -617,7 +674,15 @@ export const startGmailScan = onCall({ region: REGION }, async (request) => {
   if (user.data()?.gmail?.connected !== true) {
     throw new HttpsError('failed-precondition', 'Connect Gmail first.');
   }
-  if (user.data()?.gmail?.scanStatus === 'scanning') {
+  // A 'scanning' status older than the worker's own timeout means the worker
+  // died mid-scan — treating it as live would lock the user out of scans
+  // forever. Docs from before scanStartedAt existed count as stale.
+  const gmailState = user.data()?.gmail as { scanStatus?: string; scanStartedAt?: number };
+  const scanningFresh =
+    gmailState?.scanStatus === 'scanning' &&
+    typeof gmailState.scanStartedAt === 'number' &&
+    now() - gmailState.scanStartedAt < 30 * 60_000;
+  if (scanningFresh) {
     return { started: false, reason: 'already_scanning' };
   }
 

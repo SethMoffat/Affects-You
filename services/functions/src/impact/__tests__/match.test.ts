@@ -279,3 +279,104 @@ describe('composeImpactCopy', () => {
     expect(copy.consequence).toContain('decreases');
   });
 });
+
+describe('conditions excluding existing customers (QA sim finding)', () => {
+  const rel = (): Relationship =>
+    ({
+      id: 'r1',
+      userId: 'u1',
+      orgId: 'org_adobe',
+      productId: 'prod_creative_cloud',
+      orgName: 'Adobe',
+      productName: 'Creative Cloud',
+      planName: 'Individual',
+      orgKey: 'adobe',
+      productKey: 'creative cloud',
+      planKey: 'individual',
+      price: 59.99,
+      currency: 'USD',
+      billingPeriod: 'monthly',
+      status: 'confirmed',
+      confidence: 1,
+      source: 'gmail',
+      evidence: [],
+      createdAt: 1,
+      updatedAt: 1,
+    }) as Relationship;
+
+  it('routes "new customers only" changes to AI resolution instead of blanket applies', () => {
+    const event = adobeEvent(
+      {},
+      {
+        conditions:
+          'Existing subscribers keep their current price; the new price applies to new customers only.',
+      },
+    );
+    expect(matchRelationship(event, rel()).decision).toBe('ambiguous');
+  });
+
+  it('plain conditions text does not trigger the exclusion route', () => {
+    const event = adobeEvent({}, { conditions: 'Applies at your next renewal.' });
+    expect(matchRelationship(event, rel()).decision).toBe('applies');
+  });
+
+  it('computeDelta resolves plan aliases on both sides (QA sim finding)', () => {
+    const event = adobeEvent(
+      {},
+      {
+        affectedPlans: [],
+        oldPrices: [
+          { plan: 'Premium Individual', price: 11.99, currency: 'USD', billingPeriod: 'monthly' },
+        ],
+        newPrices: [
+          { plan: 'Premium Individual', price: 12.99, currency: 'USD', billingPeriod: 'monthly' },
+        ],
+      },
+    );
+    const premiumRel = { ...rel(), planName: 'Premium', planKey: 'premium' } as Relationship;
+    // Without aliases the sheet's "Premium Individual" cannot be matched.
+    expect(computeDelta(event, premiumRel)).toBeUndefined();
+    const aliases = new Map([['premium', 'premium individual']]);
+    const delta = computeDelta(event, premiumRel, { aliases });
+    expect(delta).toMatchObject({ deltaAmount: 1, deltaAnnual: 12 });
+  });
+});
+
+describe('computeDelta variant-price fallback (QA sim finding)', () => {
+  it('matches the sheet row whose old price equals what the user pays', () => {
+    const event = adobeEvent(
+      {},
+      {
+        affectedPlans: [],
+        oldPrices: [
+          { plan: 'Premium Individual', price: 11.99, currency: 'USD', billingPeriod: 'monthly' },
+          { plan: 'Premium Duo', price: 16.99, currency: 'USD', billingPeriod: 'monthly' },
+        ],
+        newPrices: [
+          { plan: 'Premium Individual', price: 12.99, currency: 'USD', billingPeriod: 'monthly' },
+          { plan: 'Premium Duo', price: 17.99, currency: 'USD', billingPeriod: 'monthly' },
+        ],
+      },
+    );
+    const rel = {
+      id: 'r2',
+      userId: 'u1',
+      orgName: 'Spotify',
+      productName: '',
+      planName: 'Premium',
+      orgKey: 'spotify',
+      productKey: '',
+      planKey: 'premium',
+      price: 11.99,
+      currency: 'USD',
+      billingPeriod: 'monthly',
+      status: 'confirmed',
+      confidence: 1,
+      source: 'gmail',
+      evidence: [],
+      createdAt: 1,
+      updatedAt: 1,
+    } as Relationship;
+    expect(computeDelta(event, rel)).toMatchObject({ deltaAmount: 1, deltaAnnual: 12 });
+  });
+});

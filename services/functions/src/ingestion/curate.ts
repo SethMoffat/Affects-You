@@ -2,6 +2,7 @@ import {
   assessLifecycle,
   CurationResultSchema,
   hasRecentBillingActivity,
+  keySubsetOf,
   keysCompatible,
   type CurationResult,
   type Relationship,
@@ -205,12 +206,37 @@ export function planCurationChanges(
     // Duplicate merges first — a dup's own verdict no longer matters.
     if (item.duplicateOf !== null && item.duplicateOf !== undefined) {
       const host = relByIndex.get(item.duplicateOf);
+      const relProduct = (r: Relationship): string =>
+        r.productKey === r.orgKey ? '' : r.productKey;
+      const foldsInto = (dup: Relationship, h: Relationship): boolean =>
+        keySubsetOf(relProduct(dup), relProduct(h)) && keySubsetOf(dup.planKey, h.planKey);
+      // Ambiguity guard: if the dup's name also folds into ANOTHER same-org
+      // doc, the model may have picked the wrong twin ("Premium" fits both
+      // "Premium Duo" and "Premium Individual") — refuse rather than guess,
+      // unless the duplicate's own PRICE singles out the model's choice.
+      const otherFoldTargets = host
+        ? rels.filter(
+            (r) =>
+              r.id !== rel.id &&
+              r.id !== host.id &&
+              r.status !== 'rejected' &&
+              r.orgKey === rel.orgKey &&
+              foldsInto(rel, r),
+          )
+        : [];
+      const priceSingles =
+        host !== undefined &&
+        rel.price !== undefined &&
+        host.price === rel.price &&
+        otherFoldTargets.every((r) => r.price !== rel.price);
       if (
         host &&
         host.id !== rel.id &&
         host.status !== 'rejected' &&
         !dupIndexes.has(item.duplicateOf) && // no chains: hosts must be terminal
-        plausiblySameOrg(rel, host)
+        plausiblySameOrg(rel, host) &&
+        foldsInto(rel, host) &&
+        (otherFoldTargets.length === 0 || priceSingles)
       ) {
         changes.push({ kind: 'absorb', hostId: host.id, dupId: rel.id });
         continue;

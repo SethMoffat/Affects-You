@@ -99,6 +99,25 @@ describe('free subscriptions pass the funnel (refined delivery)', () => {
     expect(passesBodyFilter('You are now subscribed to Peloton digital membership.')).toBe(true);
   });
 
+  it('cancellation subjects with no billing words pass the metadata filter (QA sim finding)', () => {
+    expect(passesMetadataFilter(meta('no-reply@adobe.com', 'Sorry to see you go — Adobe'))).toBe(
+      true,
+    );
+    expect(passesMetadataFilter(meta('no-reply@spotify.com', 'Your Premium has ended'))).toBe(true);
+    expect(
+      passesMetadataFilter(meta('billing@netflix.com', 'Your Netflix subscription has been canceled')),
+    ).toBe(true);
+  });
+
+  it('long product names fit the confirmation phrasing gap (QA sim finding)', () => {
+    expect(
+      passesBodyFilter('Your Netflix Standard with ads subscription is now active. Enjoy!'),
+    ).toBe(true);
+    expect(
+      passesBodyFilter('Your Adobe Creative Cloud Photography plan is now active. Welcome!'),
+    ).toBe(true);
+  });
+
   it('newsletters, mailing lists, and loyalty programs never pass without money', () => {
     expect(
       passesBodyFilter('Welcome! Your newsletter subscription is now active. See you weekly!'),

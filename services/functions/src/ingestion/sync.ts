@@ -90,6 +90,7 @@ export async function syncUser(uid: string): Promise<{ processed: number }> {
           emailsExamined: 0,
           emailsExtracted: 0,
           alreadyProcessed: 0,
+          capped: false,
           ...(await refineRelationships(uid)),
         };
 

@@ -1,4 +1,10 @@
-import { mergeProcessedIds, PROCESSED_IDS_CAP } from '../processed';
+import {
+  FAILED_IDS_CAP,
+  MAX_EXTRACTION_ATTEMPTS,
+  mergeFailedCounts,
+  mergeProcessedIds,
+  PROCESSED_IDS_CAP,
+} from '../processed';
 
 describe('mergeProcessedIds', () => {
   it('appends new ids and dedupes', () => {
@@ -21,5 +27,28 @@ describe('mergeProcessedIds', () => {
 
   it('empty additions leave the ledger unchanged', () => {
     expect(mergeProcessedIds(['a'], [])).toEqual(['a']);
+  });
+});
+
+describe('mergeFailedCounts', () => {
+  it('increments per-id attempt counts', () => {
+    expect(mergeFailedCounts({ a: 1 }, ['a', 'b'])).toEqual({ a: 2, b: 1 });
+  });
+
+  it('reaches the never-retry threshold after repeated failures', () => {
+    let failed: Record<string, number> = {};
+    for (let i = 0; i < MAX_EXTRACTION_ATTEMPTS; i++) {
+      failed = mergeFailedCounts(failed, ['stubborn']);
+    }
+    expect(failed.stubborn).toBe(MAX_EXTRACTION_ATTEMPTS);
+  });
+
+  it('caps the map, preferring high-count (spend-gating) entries', () => {
+    const existing: Record<string, number> = {};
+    for (let i = 0; i < FAILED_IDS_CAP; i++) existing[`low-${i}`] = 1;
+    existing['gate'] = MAX_EXTRACTION_ATTEMPTS;
+    const merged = mergeFailedCounts(existing, ['new-1']);
+    expect(Object.keys(merged).length).toBeLessThanOrEqual(FAILED_IDS_CAP);
+    expect(merged['gate']).toBe(MAX_EXTRACTION_ATTEMPTS);
   });
 });

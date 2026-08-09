@@ -1,0 +1,260 @@
+{
+  "startedAt": "2026-08-09T21:36:51.658Z",
+  "totalMs": 149421,
+  "peakHeapMb": 1927,
+  "phases": [
+    {
+      "name": "setup",
+      "ms": 1407
+    },
+    {
+      "name": "seed",
+      "ms": 1004
+    },
+    {
+      "name": "ingestion",
+      "ms": 59395
+    },
+    {
+      "name": "ingestion-checks",
+      "ms": 1523
+    },
+    {
+      "name": "rescan",
+      "ms": 3529
+    },
+    {
+      "name": "confirm",
+      "ms": 1814
+    },
+    {
+      "name": "radar",
+      "ms": 1608
+    },
+    {
+      "name": "impact",
+      "ms": 61220
+    },
+    {
+      "name": "alerts",
+      "ms": 15685
+    },
+    {
+      "name": "failure-injection",
+      "ms": 1491
+    }
+  ],
+  "counters": {
+    "alerts.emailFailed": 110,
+    "alerts.emailMockCalls": 1133,
+    "alerts.pushFailed": 54,
+    "alerts.total": 1609,
+    "confirm.confirmed": 4318,
+    "data.relationships": 6909,
+    "dup.alertsPrevented": 200,
+    "dup.changeEventsPrevented": 1,
+    "dup.impactRunsPrevented": 8,
+    "dup.impactsPrevented": 1,
+    "dup.jobClaimsPrevented": 1,
+    "final.alerts": 1609,
+    "final.auditLogs": 11834,
+    "final.changeEvents": 12,
+    "final.impacts": 1609,
+    "final.jobs": 1618,
+    "final.relationships": 6909,
+    "final.relationships.confirmed": 4364,
+    "final.relationships.ended": 1578,
+    "final.relationships.likely": 966,
+    "final.relationships.needs_review": 1,
+    "final.relationships.paused": 0,
+    "final.relationships.rejected": 0,
+    "final.users": 500,
+    "gemini.curation": 593,
+    "gemini.extraction": 20842,
+    "gemini.garbageInjected": 1555,
+    "gemini.radar": 17,
+    "gemini.resolve": 125,
+    "gmail.fullGet": 20462,
+    "gmail.list": 3306,
+    "gmail.metadataGet": 23448,
+    "impact.aiResolved": 44,
+    "impact.created[adobe]": 141,
+    "impact.created[amazon]": 176,
+    "impact.created[anthropic]": 102,
+    "impact.created[canva]": 0,
+    "impact.created[github]": 146,
+    "impact.created[microsoft]": 15,
+    "impact.created[netflix]": 183,
+    "impact.created[spotify]": 846,
+    "impact.totalCreated": 1609,
+    "ingestion.candidatesFound": 28651,
+    "ingestion.consolidated": 133,
+    "ingestion.continuationRounds": 69,
+    "ingestion.created": 6996,
+    "ingestion.curated": 8887,
+    "ingestion.emailsExamined": 22040,
+    "ingestion.emailsExtracted": 19318,
+    "ingestion.skipped": 0,
+    "ingestion.updated": 867,
+    "radar.fetch[adobe.com]": 2,
+    "radar.fetch[amazon.com]": 2,
+    "radar.fetch[anthropic.com]": 2,
+    "radar.fetch[apple.com]": 2,
+    "radar.fetch[canva.com]": 2,
+    "radar.fetch[disneyplus.com]": 2,
+    "radar.fetch[dropbox.com]": 7,
+    "radar.fetch[figma.com]": 3,
+    "radar.fetch[github.com]": 2,
+    "radar.fetch[google.com]": 2,
+    "radar.fetch[microsoft.com]": 2,
+    "radar.fetch[netflix.com]": 2,
+    "radar.fetch[notion.so]": 2,
+    "radar.fetch[openai.com]": 2,
+    "radar.fetch[spotify.com]": 2,
+    "radar.spotifySubscribers": 1093,
+    "rescan.extractionCalls": 28,
+    "seed.writes": 594,
+    "world.activeSubscriptions": 5339,
+    "world.emails": 19932,
+    "world.maxSubsPerUser": 50,
+    "world.noiseEmails": 1578,
+    "world.subscriptions": 6759,
+    "world.users": 500
+  },
+  "findings": [
+    {
+      "id": "CANCELED-ACTIVE",
+      "title": "Canceled subscription still active-watchable after scan",
+      "count": 151,
+      "samples": [
+        "quser058: Netflix Standard with ads",
+        "quser093: Netflix Standard with ads",
+        "quser101: Spotify Premium Student",
+        "quser106: Netflix Premium",
+        "quser107: Google Family",
+        "quser108: Netflix Premium",
+        "quser114: Google 100 GB",
+        "quser116: Apple 2TB"
+      ]
+    },
+    {
+      "id": "IMPACT-DEAD-SUB",
+      "title": "Impact created for a subscription the fixtures say is over",
+      "count": 73,
+      "samples": [
+        "adobe -> quser327: Adobe Individual [likely]",
+        "adobe -> quser423: Adobe Individual [confirmed]",
+        "adobe -> quser424: Adobe Individual [confirmed]",
+        "adobe -> quser444: Adobe Individual [confirmed]",
+        "adobe -> quser491: Adobe Individual [confirmed]",
+        "adobe -> quser495: Adobe Individual [confirmed]",
+        "adobe -> quser498: Adobe Individual [confirmed]",
+        "spotify -> quser101: Spotify Premium Student [confirmed]"
+      ]
+    },
+    {
+      "id": "ACTIVE-MISSING",
+      "title": "Active subscription not discovered as watchable",
+      "count": 46,
+      "samples": [
+        "quser041: Amazon Annual (yearly)",
+        "quser203: Amazon Annual (yearly)",
+        "quser297: Spotify Premium Individual (monthly)",
+        "quser321: Netflix Standard with ads (monthly)",
+        "quser353: GitHub Pro (monthly)",
+        "quser370: 1Password Individual (monthly)",
+        "quser374: 1Password Individual (monthly)",
+        "quser387: Amazon Annual (yearly)"
+      ]
+    },
+    {
+      "id": "DUP-ACTIVE",
+      "title": "Two compatible active relationships for the same subscription",
+      "count": 41,
+      "samples": [
+        "quser120: Spotify [|Premium] vs [|Premium Duo]",
+        "quser193: Spotify [|Premium] vs [|Premium Individual]",
+        "quser193: Spotify [|Premium] vs [|Premium Family]",
+        "quser193: Spotify [|Premium] vs [|Premium Duo]",
+        "quser224: Spotify [|Premium Duo] vs [|Premium]",
+        "quser224: Spotify [|Premium Individual] vs [|Premium]",
+        "quser241: Spotify [|Premium Family] vs [|Premium]",
+        "quser241: Spotify [|Premium Duo] vs [|Premium]"
+      ]
+    },
+    {
+      "id": "STALE-ACTIVE",
+      "title": "Stale (lapsed) subscription still active-watchable",
+      "count": 25,
+      "samples": [
+        "quser110: Netflix Standard",
+        "quser159: Netflix Standard",
+        "quser182: Netflix Standard",
+        "quser188: GitHub Pro",
+        "quser202: Netflix Standard with ads",
+        "quser227: Netflix Standard",
+        "quser297: Netflix Standard",
+        "quser345: GitHub Pro"
+      ]
+    },
+    {
+      "id": "FREE-MISSING",
+      "title": "Free/trial subscription not discovered",
+      "count": 20,
+      "samples": [
+        "quser176: Netflix (trial)",
+        "quser199: Apple (trial)",
+        "quser225: Amazon (free)",
+        "quser227: Spotify (free)",
+        "quser243: Apple (trial)",
+        "quser297: Microsoft (trial)",
+        "quser337: Adobe (free)",
+        "quser357: Amazon (free)"
+      ]
+    },
+    {
+      "id": "CANCELED-TRACKED",
+      "title": "Canceled subscription left no ended record at all",
+      "count": 9,
+      "samples": [
+        "quser084: Spotify",
+        "quser454: 1Password",
+        "quser466: 1Password",
+        "quser472: 1Password",
+        "quser480: 1Password",
+        "quser481: 1Password",
+        "quser487: 1Password",
+        "quser494: GitHub"
+      ]
+    },
+    {
+      "id": "IMPACT-DELTA",
+      "title": "Financial delta wrong for a plan-scoped price change",
+      "count": 6,
+      "samples": [
+        "spotify -> quser193: delta=undefined/undefined",
+        "spotify -> quser224: delta=undefined/undefined",
+        "spotify -> quser241: delta=undefined/undefined",
+        "spotify -> quser299: delta=undefined/undefined",
+        "spotify -> quser378: delta=undefined/undefined",
+        "spotify -> quser384: delta=undefined/undefined"
+      ]
+    },
+    {
+      "id": "RESCAN-REEXTRACT",
+      "title": "Rescan re-paid Gemini for already-judged emails",
+      "count": 1,
+      "samples": [
+        "delta=28"
+      ]
+    },
+    {
+      "id": "RADAR-event-malformed_html",
+      "title": "Scenario malformed_html did not yield exactly one confirmed ChangeEvent",
+      "count": 1,
+      "samples": [
+        "Notion: confirmed=0/1"
+      ]
+    }
+  ]
+}

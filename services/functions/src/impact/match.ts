@@ -128,12 +128,26 @@ export function matchRelationship(
     }
   }
 
+  // Conditions that exclude existing customers: rules can't verify tenure,
+  // so route through AI resolution instead of alerting everyone on the plan.
+  if (event.details.conditions && EXCLUDES_EXISTING_RE.test(event.details.conditions)) {
+    return {
+      decision: 'ambiguous',
+      reason:
+        'The change appears to apply only to new customers — needs a judgment call on whether an existing subscription is affected.',
+    };
+  }
+
   return {
     decision: 'applies',
     reason: planReason,
     confidence: round2(planConfidence * event.confidence),
   };
 }
+
+/** Condition phrasings that exempt existing subscribers from a change. */
+const EXCLUDES_EXISTING_RE =
+  /new (customer|subscriber|signup|member|user)s? only|only (for|to|applies to) new|existing (customer|subscriber|member|user)s? (keep|are (not |un)affected|will not|won.?t|retain)/i;
 
 export interface FinancialDelta {
   deltaAmount: number;
@@ -143,9 +157,16 @@ export interface FinancialDelta {
 }
 
 /** Pick the price entry matching the relationship's plan, or a lone entry. */
-function priceFor(prices: PlanPrice[], planKey: string): PlanPrice | undefined {
+function priceFor(
+  prices: PlanPrice[],
+  planKey: string,
+  planAliases?: PlanAliasMap,
+): PlanPrice | undefined {
   if (prices.length === 0) return undefined;
-  const byPlan = prices.find((p) => normalizeKey(p.plan) === planKey && p.price !== undefined);
+  const resolve = (k: string): string => planAliases?.aliases.get(k) ?? k;
+  const byPlan = prices.find(
+    (p) => resolve(normalizeKey(p.plan)) === planKey && p.price !== undefined,
+  );
   if (byPlan) return byPlan;
   const priced = prices.filter((p) => p.price !== undefined);
   // A single UNATTRIBUTED price entry applies when the event isn't split
@@ -159,16 +180,38 @@ function priceFor(prices: PlanPrice[], planKey: string): PlanPrice | undefined {
 /**
  * Compute the user's expected money delta, when calculable.
  * Falls back to the relationship's own recorded price as the "old" price.
+ * Plan names are resolved through registry aliases on BOTH sides — a user on
+ * "Premium" must match a price sheet that says "Premium Individual".
  */
 export function computeDelta(
   event: ChangeEvent,
   relationship: Relationship,
+  planAliases?: PlanAliasMap,
 ): FinancialDelta | undefined {
-  const planKey = relationship.planKey;
-  const newPrice = priceFor(event.details.newPrices, planKey);
+  const planKey = planAliases?.aliases.get(relationship.planKey) ?? relationship.planKey;
+  let newPrice = priceFor(event.details.newPrices, planKey, planAliases);
+  // Variant fallback: the user's "Premium" against a sheet that lists
+  // "Premium Individual"/"Premium Duo"/… — pick the sheet row whose OLD
+  // price equals what the user actually pays, when exactly one does.
+  if ((!newPrice || newPrice.price === undefined) && planKey && relationship.price !== undefined) {
+    const candidates = event.details.newPrices.filter((p) => {
+      const entryKey = normalizeKey(p.plan);
+      if (p.price === undefined || !entryKey) return false;
+      const compatible =
+        entryKey.includes(planKey) &&
+        planKey.split(' ').every((w) => entryKey.split(' ').includes(w));
+      if (!compatible) return false;
+      const oldTwin = event.details.oldPrices.find((o) => normalizeKey(o.plan) === entryKey);
+      return oldTwin?.price === relationship.price;
+    });
+    if (candidates.length === 1) newPrice = candidates[0];
+  }
   if (!newPrice || newPrice.price === undefined) return undefined;
 
-  const oldEntry = priceFor(event.details.oldPrices, planKey);
+  const newEntryKey = normalizeKey(newPrice.plan) || planKey;
+  const oldEntry =
+    priceFor(event.details.oldPrices, newEntryKey, planAliases) ??
+    priceFor(event.details.oldPrices, planKey, planAliases);
   const period: Exclude<BillingPeriod, 'unknown'> =
     newPrice.billingPeriod ??
     (relationship.billingPeriod !== 'unknown' ? relationship.billingPeriod : 'monthly');

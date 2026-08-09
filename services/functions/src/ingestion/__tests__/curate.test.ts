@@ -283,7 +283,11 @@ describe('planCurationChanges duplicate merges', () => {
   });
 
   it('never follows duplicate chains', () => {
-    const rels = [rel({ id: 'a' }), rel({ id: 'b', planKey: '' }), rel({ id: 'c', planKey: 'x' })];
+    const rels = [
+      rel({ id: 'a', planKey: 'premium individual', planName: 'Premium Individual' }),
+      rel({ id: 'b', planKey: 'basic', planName: 'Basic' }),
+      rel({ id: 'c', planKey: 'premium', planName: 'Premium' }),
+    ];
     const result: CurationResult = {
       items: [
         { index: 0, verdict: 'current' },
@@ -295,6 +299,40 @@ describe('planCurationChanges duplicate merges', () => {
     // b → c is refused (c is itself a duplicate); c → a is allowed.
     expect(changes.some((c) => c.kind === 'absorb' && c.dupId === 'b')).toBe(false);
     expect(changes).toContainEqual({ kind: 'absorb', hostId: 'a', dupId: 'c' });
+  });
+
+  it('refuses to merge plans that are not name-subsets ("Basic" into "Premium")', () => {
+    const rels = [
+      rel({ id: 'p', planKey: 'premium', planName: 'Premium' }),
+      rel({ id: 'b', planKey: 'basic', planName: 'Basic' }),
+    ];
+    const result: CurationResult = {
+      items: [
+        { index: 0, verdict: 'current' },
+        { index: 1, verdict: 'current', duplicateOf: 0 },
+      ],
+    } as CurationResult;
+    const changes = plan(rels, result);
+    expect(changes.some((c) => c.kind === 'absorb')).toBe(false);
+  });
+
+  it('refuses an ambiguous merge when the dup fits two sibling plans', () => {
+    // "Premium" fits both "Premium Duo" and "Premium Individual" — the model
+    // picked one, but a wrong merge is unrecoverable, so both are refused.
+    const rels = [
+      rel({ id: 'duo', planKey: 'premium duo', planName: 'Premium Duo' }),
+      rel({ id: 'ind', planKey: 'premium individual', planName: 'Premium Individual' }),
+      rel({ id: 'gen', planKey: 'premium', planName: 'Premium' }),
+    ];
+    const result: CurationResult = {
+      items: [
+        { index: 0, verdict: 'current' },
+        { index: 1, verdict: 'current' },
+        { index: 2, verdict: 'current', duplicateOf: 0 },
+      ],
+    } as CurationResult;
+    const changes = plan(rels, result);
+    expect(changes.some((c) => c.kind === 'absorb')).toBe(false);
   });
 });
 
