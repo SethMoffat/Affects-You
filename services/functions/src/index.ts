@@ -1,0 +1,14 @@
+/**
+ * Affects You backend entrypoint.
+ *
+ * One deployable codebase, three logical modules kept in separate directories
+ * so they can be split into independent services later without a rewrite:
+ *
+ *   src/api/        — Main API: auth-adjacent callables the app talks to
+ *   src/ingestion/  — Ingestion Worker: Gmail scan + incremental sync
+ *   src/radar/      — Radar Worker: source fetching, change detection, impacts
+ */
+
+// Main API
+export { health } from './api/health';
+export { ensureUser } from './api/users';

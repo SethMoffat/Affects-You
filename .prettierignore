@@ -1,0 +1,9 @@
+node_modules
+dist
+build
+lib
+.expo
+coverage
+.firebase
+package-lock.json
+apps/mobile/.claude

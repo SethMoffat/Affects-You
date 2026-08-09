@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// All Storage objects (page snapshots, diff artifacts) are written and read
+// exclusively by backend services via the Admin SDK. No client access.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

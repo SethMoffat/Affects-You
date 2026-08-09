@@ -1,0 +1,118 @@
+rules_version = '2';
+
+// Affects You — Firestore security rules.
+// Principles:
+//  - Users can only ever read/write their own data.
+//  - Pipeline outputs (impacts, alerts, change events, snapshots) are written
+//    exclusively by backend workers via the Admin SDK; clients get read +
+//    narrowly-scoped updates (feedback, read/dismiss state).
+//  - OAuth tokens live in a collection no client can touch.
+//  - Registry data is world-readable to signed-in users, admin-writable.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    /** True when the update only touches the given fields. */
+    function onlyChanges(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        // Server-managed fields cannot be forged at creation.
+        && !('gmail' in request.resource.data.keys() && request.resource.data.gmail.connected == true);
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        // Gmail connection state is set by backend only (OAuth flow).
+        && onlyChanges(['displayName', 'photoUrl', 'country', 'timezone',
+                        'notifications', 'pushTokens', 'onboardingComplete', 'updatedAt']);
+      allow delete: if false; // account deletion runs through the backend
+
+      match /relationships/{rid} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.userId == uid
+          && request.resource.data.source == 'manual';
+        allow update: if isOwner(uid) && request.resource.data.userId == uid;
+        allow delete: if isOwner(uid);
+      }
+
+      match /impacts/{iid} {
+        allow read: if isOwner(uid) || isAdmin();
+        // Users may only submit feedback / resolve — never fabricate impacts.
+        allow update: if isOwner(uid)
+          && onlyChanges(['status', 'feedback', 'feedbackNote', 'feedbackAt', 'updatedAt']);
+        allow create, delete: if false;
+      }
+
+      match /alerts/{aid} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow update: if isOwner(uid)
+          && onlyChanges(['read', 'status', 'snoozeUntil', 'updatedAt']);
+        allow create, delete: if false;
+      }
+    }
+
+    // OAuth tokens: backend-only. No client path, ever.
+    match /gmailTokens/{uid} {
+      allow read, write: if false;
+    }
+
+    // Organization Registry — readable by any signed-in user, admin-managed.
+    match /organizations/{orgId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+
+      match /products/{productId} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+      }
+    }
+
+    match /sources/{sourceId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+
+      // Raw snapshot metadata is operational, not user-facing.
+      match /snapshots/{snapshotId} {
+        allow read: if isAdmin();
+        allow write: if false; // radar worker only (Admin SDK)
+      }
+    }
+
+    match /changeEvents/{eventId} {
+      allow read: if signedIn();
+      allow update: if isAdmin() && onlyChanges(['status', 'updatedAt']);
+      allow create, delete: if isAdmin();
+    }
+
+    // Pipeline job bookkeeping + audit trail: backend/admin only.
+    match /jobs/{jobId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
