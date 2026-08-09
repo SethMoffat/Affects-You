@@ -20,10 +20,10 @@ export const ALERT_EMAIL_FROM = defineString('ALERT_EMAIL_FROM', {
   default: 'Affects You <alerts@example.com>',
 });
 export const GEMINI_EXTRACTION_MODEL = defineString('GEMINI_EXTRACTION_MODEL', {
-  default: 'gemini-2.5-flash',
+  default: 'gemini-3.6-flash',
 });
 export const GEMINI_RADAR_MODEL = defineString('GEMINI_RADAR_MODEL', {
-  default: 'gemini-2.5-flash',
+  default: 'gemini-3.6-flash',
 });
 
 export const REGION = 'us-central1';
