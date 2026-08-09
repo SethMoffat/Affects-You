@@ -48,6 +48,8 @@ const registry = buildRegistryIndexes(
   ]),
 );
 
+const TEST_NOW = 10_000;
+
 const item = (
   overrides: Partial<ExtractionWithEvidence['extraction']>,
   messageId = 'msg1',
@@ -75,26 +77,31 @@ describe('mergeExtractions', () => {
     const merged = mergeExtractions(
       [item({}, 'a', 1000), item({}, 'b', 2000), item({}, 'c', 3000)],
       registry,
+      TEST_NOW,
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]!.evidence).toHaveLength(3);
   });
 
   it('resolves aliases to canonical registry entries', () => {
-    const merged = mergeExtractions([item({ organization: 'Adobe Systems' })], registry);
+    const merged = mergeExtractions([item({ organization: 'Adobe Systems' })], registry, TEST_NOW);
     expect(merged[0]!.orgId).toBe('org_adobe');
     expect(merged[0]!.orgName).toBe('Adobe');
     expect(merged[0]!.productId).toBe('prod_cc');
   });
 
   it('resolves product aliases within the org', () => {
-    const merged = mergeExtractions([item({ product: 'Creative Cloud All Apps' })], registry);
+    const merged = mergeExtractions(
+      [item({ product: 'Creative Cloud All Apps' })],
+      registry,
+      TEST_NOW,
+    );
     expect(merged[0]!.productId).toBe('prod_cc');
     expect(merged[0]!.productName).toBe('Creative Cloud');
   });
 
   it('keeps unknown organizations unresolved but usable', () => {
-    const merged = mergeExtractions([item({ organization: 'Mystery SaaS' })], registry);
+    const merged = mergeExtractions([item({ organization: 'Mystery SaaS' })], registry, TEST_NOW);
     expect(merged[0]!.orgId).toBeUndefined();
     expect(merged[0]!.orgName).toBe('Mystery SaaS');
     expect(merged[0]!.orgKey).toBe('mystery saas');
@@ -104,6 +111,7 @@ describe('mergeExtractions', () => {
     const merged = mergeExtractions(
       [item({ plan: 'Individual' }, 'a'), item({ plan: 'Teams' }, 'b')],
       registry,
+      TEST_NOW,
     );
     expect(merged).toHaveLength(2);
   });
@@ -115,21 +123,27 @@ describe('mergeExtractions', () => {
         item({ price: 59.99, renewalDate: '2025-11-12' }, 'new', 5000),
       ],
       registry,
+      TEST_NOW,
     );
     expect(merged[0]!.price).toBe(59.99);
     expect(merged[0]!.renewalDate).toBe('2025-11-12');
   });
 
   it('assigns needs_review below the confidence bar and likely above', () => {
-    expect(mergeExtractions([item({ confidence: 0.6 })], registry)[0]!.status).toBe('needs_review');
-    expect(mergeExtractions([item({ confidence: 0.95 })], registry)[0]!.status).toBe('likely');
+    expect(mergeExtractions([item({ confidence: 0.6 })], registry, TEST_NOW)[0]!.status).toBe(
+      'needs_review',
+    );
+    expect(mergeExtractions([item({ confidence: 0.95 })], registry, TEST_NOW)[0]!.status).toBe(
+      'likely',
+    );
   });
 
   it('boosts confidence when multiple independent emails agree', () => {
-    const single = mergeExtractions([item({ confidence: 0.82 }, 'a')], registry)[0]!;
+    const single = mergeExtractions([item({ confidence: 0.82 }, 'a')], registry, TEST_NOW)[0]!;
     const multi = mergeExtractions(
       [item({ confidence: 0.82 }, 'a'), item({ confidence: 0.82 }, 'b')],
       registry,
+      TEST_NOW,
     )[0]!;
     expect(single.status).toBe('needs_review');
     expect(multi.confidence).toBeGreaterThan(single.confidence);
@@ -137,46 +151,48 @@ describe('mergeExtractions', () => {
   });
 
   it('drops extractions with empty organizations', () => {
-    expect(mergeExtractions([item({ organization: '   ' })], registry)).toHaveLength(0);
+    expect(mergeExtractions([item({ organization: '   ' })], registry, TEST_NOW)).toHaveLength(0);
   });
 });
 
+const existingRelFactory = (overrides: Partial<Relationship>): Relationship =>
+  ({
+    id: 'rel1',
+    userId: 'u1',
+    orgName: 'Adobe',
+    productName: 'Creative Cloud',
+    planName: 'Individual',
+    orgKey: 'adobe',
+    productKey: 'creative cloud',
+    planKey: 'individual',
+    currency: 'USD',
+    billingPeriod: 'monthly',
+    status: 'confirmed',
+    confidence: 1,
+    source: 'gmail',
+    evidence: [{ gmailMessageId: 'a', snippetHash: 'h', extractedAt: 1 }],
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }) as Relationship;
+
 describe('decideCandidates', () => {
-  const existingRel = (overrides: Partial<Relationship>): Relationship =>
-    ({
-      id: 'rel1',
-      userId: 'u1',
-      orgName: 'Adobe',
-      productName: 'Creative Cloud',
-      planName: 'Individual',
-      orgKey: 'adobe',
-      productKey: 'creative cloud',
-      planKey: 'individual',
-      currency: 'USD',
-      billingPeriod: 'monthly',
-      status: 'confirmed',
-      confidence: 1,
-      source: 'gmail',
-      evidence: [{ gmailMessageId: 'a', snippetHash: 'h', extractedAt: 1 }],
-      createdAt: 1,
-      updatedAt: 1,
-      ...overrides,
-    }) as Relationship;
+  const existingRel = existingRelFactory;
 
   it('creates new relationships for unseen identities', () => {
-    const [candidate] = mergeExtractions([item({}, 'x')], registry);
+    const [candidate] = mergeExtractions([item({}, 'x')], registry, TEST_NOW);
     const decisions = decideCandidates([candidate!], []);
     expect(decisions[0]!.action).toBe('create');
   });
 
   it('skips exact duplicates (same evidence already recorded)', () => {
-    const [candidate] = mergeExtractions([item({}, 'a')], registry);
+    const [candidate] = mergeExtractions([item({}, 'a')], registry, TEST_NOW);
     const decisions = decideCandidates([candidate!], [existingRel({})]);
     expect(decisions[0]).toMatchObject({ action: 'skip', reason: 'duplicate' });
   });
 
   it('adds only new evidence to an existing relationship', () => {
-    const [candidate] = mergeExtractions([item({}, 'a'), item({}, 'b')], registry);
+    const [candidate] = mergeExtractions([item({}, 'a'), item({}, 'b')], registry, TEST_NOW);
     const decisions = decideCandidates([candidate!], [existingRel({})]);
     expect(decisions[0]!.action).toBe('update_evidence');
     if (decisions[0]!.action === 'update_evidence') {
@@ -185,8 +201,76 @@ describe('decideCandidates', () => {
   });
 
   it('honors rejected tombstones — rescans never resurrect them', () => {
-    const [candidate] = mergeExtractions([item({}, 'zzz')], registry);
+    const [candidate] = mergeExtractions([item({}, 'zzz')], registry, TEST_NOW);
     const decisions = decideCandidates([candidate!], [existingRel({ status: 'rejected' })]);
     expect(decisions[0]).toMatchObject({ action: 'skip', reason: 'rejected_tombstone' });
+  });
+});
+
+describe('lifecycle-aware merging', () => {
+  const DAY = 24 * 3_600_000;
+  const NOW = Date.parse('2026-08-09T00:00:00Z');
+  const days = (n: number) => NOW - n * DAY;
+
+  it('a cancellation email newer than receipts makes the candidate ended', () => {
+    const merged = mergeExtractions(
+      [
+        item({ emailType: 'cancellation' }, 'c1', days(10)),
+        item({}, 'r1', days(40)),
+        item({}, 'r2', days(70)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged[0]!.status).toBe('ended');
+  });
+
+  it('stale monthly evidence makes the candidate ended', () => {
+    const merged = mergeExtractions(
+      [item({}, 'r1', days(200)), item({}, 'r2', days(230))],
+      registry,
+      NOW,
+    );
+    expect(merged[0]!.status).toBe('ended');
+  });
+
+  it('fresh evidence keeps candidates likely as before', () => {
+    const merged = mergeExtractions([item({ confidence: 0.95 }, 'r1', days(5))], registry, NOW);
+    expect(merged[0]!.status).toBe('likely');
+  });
+
+  it('evidence carries the email kind for later reassessment', () => {
+    const merged = mergeExtractions(
+      [item({ emailType: 'cancellation' }, 'c1', days(1))],
+      registry,
+      NOW,
+    );
+    expect(merged[0]!.evidence[0]!.kind).toBe('cancellation');
+  });
+
+  it('demotes an un-reviewed existing candidate that now looks ended', () => {
+    const [candidate] = mergeExtractions(
+      [item({ emailType: 'cancellation' }, 'newmsg', days(2))],
+      registry,
+      NOW,
+    );
+    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'likely' })]);
+    expect(decisions[0]).toMatchObject({ action: 'mark_ended' });
+  });
+
+  it('reactivates an ended relationship when fresh receipts arrive', () => {
+    const [candidate] = mergeExtractions([item({}, 'fresh', days(3))], registry, NOW);
+    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'ended' })]);
+    expect(decisions[0]).toMatchObject({ action: 'reactivate' });
+  });
+
+  it('never auto-changes user-confirmed relationships, even when ended-looking', () => {
+    const [candidate] = mergeExtractions(
+      [item({ emailType: 'cancellation' }, 'newmsg', days(2))],
+      registry,
+      NOW,
+    );
+    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'confirmed' })]);
+    expect(decisions[0]!.action).toBe('update_evidence');
   });
 });

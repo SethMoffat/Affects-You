@@ -20,9 +20,17 @@ export const ExtractedSubscriptionSchema = z.object({
     .enum(['weekly', 'monthly', 'quarterly', 'yearly', 'one_time', 'unknown'])
     .default('unknown'),
   renewalDate: IsoDate.nullish(),
-  /** What kind of email this was, so we can weight confidence. */
+  /** What kind of email this was, so we can weight confidence and lifecycle. */
   emailType: z
-    .enum(['receipt', 'renewal_notice', 'plan_confirmation', 'price_change', 'trial', 'other'])
+    .enum([
+      'receipt',
+      'renewal_notice',
+      'plan_confirmation',
+      'price_change',
+      'trial',
+      'cancellation',
+      'other',
+    ])
     .default('other'),
   confidence: Confidence,
 });

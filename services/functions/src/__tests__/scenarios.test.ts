@@ -289,6 +289,7 @@ describe('Scenario: duplicate Gmail emails', () => {
         { extraction, evidence: evidence('m3') },
       ],
       registry,
+      1_000, // clock close to the evidence dates — lifecycle stays active
     );
     expect(merged).toHaveLength(1);
 

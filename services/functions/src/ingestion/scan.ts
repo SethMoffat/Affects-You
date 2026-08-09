@@ -203,7 +203,7 @@ export async function processMessages(
   // Steps 5-7: merge, resolve against registry, diff against existing.
   const { orgs, productsByOrg } = await loadRegistry();
   const registry = buildRegistryIndexes(orgs, productsByOrg);
-  const candidates = mergeExtractions(extractions, registry);
+  const candidates = mergeExtractions(extractions, registry, now());
   const existing = await loadExistingRelationships(uid);
   const decisions = decideCandidates(candidates, existing);
 
@@ -216,6 +216,29 @@ export async function processMessages(
         .collection(COL.relationships(uid))
         .doc(decision.existingId)
         .update({
+          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+          updatedAt: now(),
+        });
+      stats.updated += 1;
+    } else if (decision.action === 'mark_ended') {
+      // Un-reviewed candidate whose evidence now says the subscription is
+      // over — demote quietly; the user never has to act on it.
+      await db
+        .collection(COL.relationships(uid))
+        .doc(decision.existingId)
+        .update({
+          status: 'ended',
+          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+          updatedAt: now(),
+        });
+      stats.updated += 1;
+    } else if (decision.action === 'reactivate') {
+      // Fresh billing activity on an ended subscription — resurface for review.
+      await db
+        .collection(COL.relationships(uid))
+        .doc(decision.existingId)
+        .update({
+          status: 'needs_review',
           evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
           updatedAt: now(),
         });

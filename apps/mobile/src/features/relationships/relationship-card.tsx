@@ -20,6 +20,8 @@ export function statusLabel(status: RelationshipDoc['status']): string {
       return 'Paused';
     case 'rejected':
       return 'Removed';
+    case 'ended':
+      return 'Ended';
   }
 }
 

@@ -1,4 +1,10 @@
 import {
+  assessLifecycle,
+  lifecycleReasonLabel,
+  type LifecycleAssessment,
+  type RelationshipEvidence,
+} from '@affects-you/shared';
+import {
   collection,
   deleteDoc,
   doc,
@@ -12,7 +18,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '@/features/auth/auth-context';
 import { db } from '@/lib/firebase';
 
-export type RelationshipStatus = 'confirmed' | 'likely' | 'needs_review' | 'paused' | 'rejected';
+export type RelationshipStatus =
+  'confirmed' | 'likely' | 'needs_review' | 'paused' | 'rejected' | 'ended';
 
 export interface RelationshipDoc {
   id: string;
@@ -29,7 +36,7 @@ export interface RelationshipDoc {
   status: RelationshipStatus;
   confidence: number;
   source: 'gmail' | 'manual';
-  evidence?: { subject?: string; senderDomain?: string; messageDate?: number }[];
+  evidence?: RelationshipEvidence[];
   createdAt: number;
   updatedAt: number;
 }
@@ -97,6 +104,10 @@ export function useRelationships() {
     (id: string) => updateRelationship(id, { status: 'confirmed' }),
     [updateRelationship],
   );
+  const markEnded = useCallback(
+    (id: string) => updateRelationship(id, { status: 'ended' }),
+    [updateRelationship],
+  );
 
   const remove = useCallback(
     async (id: string) => {
@@ -113,6 +124,7 @@ export function useRelationships() {
     reject,
     pause,
     resume,
+    markEnded,
     remove,
     updateRelationship,
   };
@@ -126,4 +138,74 @@ export function watchedCount(relationships: RelationshipDoc[]): number {
 /** Candidates awaiting a decision during onboarding review. */
 export function pendingReview(relationships: RelationshipDoc[]): RelationshipDoc[] {
   return relationships.filter((r) => r.status === 'likely' || r.status === 'needs_review');
+}
+
+export interface ClassifiedCandidate {
+  relationship: RelationshipDoc;
+  assessment: LifecycleAssessment;
+  /** Human copy for the "why this looks over" caption. */
+  endedReason?: string;
+}
+
+export interface CandidateSplit {
+  /** Candidates that look genuinely current — ask the user about these. */
+  active: RelationshipDoc[];
+  /** Ended/lapsed-looking — shown quietly, zero action required. */
+  ended: ClassifiedCandidate[];
+}
+
+/**
+ * Split review candidates by lifecycle. Covers both the persisted 'ended'
+ * status (new scans) and a client-side assessment of older docs whose
+ * evidence already tells the story — so existing data benefits immediately
+ * without a rescan.
+ */
+export function splitCandidatesByLifecycle(
+  relationships: RelationshipDoc[],
+  nowMs: number,
+): CandidateSplit {
+  const active: RelationshipDoc[] = [];
+  const ended: ClassifiedCandidate[] = [];
+
+  for (const rel of relationships) {
+    if (rel.status === 'ended') {
+      const assessment = assessLifecycle({
+        evidence: rel.evidence ?? [],
+        billingPeriod: rel.billingPeriod,
+        ...(rel.renewalDate ? { renewalDate: rel.renewalDate } : {}),
+        now: nowMs,
+      });
+      const normalized: LifecycleAssessment =
+        assessment.state === 'ended' ? assessment : { state: 'ended', reason: 'stale_evidence' };
+      ended.push({
+        relationship: rel,
+        assessment: normalized,
+        ...(lifecycleReasonLabel(normalized)
+          ? { endedReason: lifecycleReasonLabel(normalized) }
+          : {}),
+      });
+      continue;
+    }
+    if (rel.status !== 'likely' && rel.status !== 'needs_review') continue;
+
+    const assessment = assessLifecycle({
+      evidence: rel.evidence ?? [],
+      billingPeriod: rel.billingPeriod,
+      ...(rel.renewalDate ? { renewalDate: rel.renewalDate } : {}),
+      now: nowMs,
+    });
+    if (assessment.state === 'ended') {
+      ended.push({
+        relationship: rel,
+        assessment,
+        ...(lifecycleReasonLabel(assessment)
+          ? { endedReason: lifecycleReasonLabel(assessment) }
+          : {}),
+      });
+    } else {
+      active.push(rel);
+    }
+  }
+
+  return { active, ended };
 }

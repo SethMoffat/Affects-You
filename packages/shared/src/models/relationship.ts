@@ -12,6 +12,12 @@ export const RelationshipStatus = z.enum([
   'paused',
   /** User rejected; kept (tombstoned) so re-scans do not resurrect it. */
   'rejected',
+  /**
+   * The subscription appears to be over (cancellation email, or evidence far
+   * staler than the billing cadence). Never watched, never alerted; shown
+   * under "Past services" and one tap away from reactivation.
+   */
+  'ended',
 ]);
 export type RelationshipStatus = z.infer<typeof RelationshipStatus>;
 
@@ -28,6 +34,18 @@ export const RelationshipEvidenceSchema = z.object({
   subject: z.string().optional(),
   senderDomain: z.string().optional(),
   messageDate: Millis.optional(),
+  /** What kind of email this was (mirrors extraction emailType). */
+  kind: z
+    .enum([
+      'receipt',
+      'renewal_notice',
+      'plan_confirmation',
+      'price_change',
+      'trial',
+      'cancellation',
+      'other',
+    ])
+    .optional(),
   extractedAt: Millis,
 });
 export type RelationshipEvidence = z.infer<typeof RelationshipEvidenceSchema>;

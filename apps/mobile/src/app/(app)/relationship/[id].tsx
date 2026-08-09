@@ -181,8 +181,12 @@ export default function RelationshipDetailScreen() {
           <Card>
             <ThemedText type="subtitle">Manage</ThemedText>
             <Button title="Edit details" variant="secondary" onPress={startEditing} />
-            {rel.status === 'paused' ? (
-              <Button title="Resume watching" variant="secondary" onPress={() => resume(rel.id)} />
+            {rel.status === 'paused' || rel.status === 'ended' ? (
+              <Button
+                title={rel.status === 'ended' ? 'Still using this — watch it' : 'Resume watching'}
+                variant="secondary"
+                onPress={() => resume(rel.id)}
+              />
             ) : rel.status === 'confirmed' ? (
               <Button title="Pause watching" variant="secondary" onPress={() => pause(rel.id)} />
             ) : null}

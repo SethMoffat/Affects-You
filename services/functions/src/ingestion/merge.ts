@@ -1,4 +1,5 @@
 import {
+  assessLifecycle,
   buildAliasIndex,
   normalizeKey,
   type AliasEntry,
@@ -35,7 +36,7 @@ export interface RelationshipCandidate {
   billingPeriod: ExtractedSubscription['billingPeriod'];
   renewalDate?: string;
   confidence: number;
-  status: 'likely' | 'needs_review';
+  status: 'likely' | 'needs_review' | 'ended';
   evidence: RelationshipEvidence[];
 }
 
@@ -74,6 +75,8 @@ export const LIKELY_CONFIDENCE = 0.85;
 export function mergeExtractions(
   items: ExtractionWithEvidence[],
   registry: RegistryIndexes,
+  /** Clock injection — lifecycle staleness is judged against this. */
+  nowMs: number,
 ): RelationshipCandidate[] {
   const groups = new Map<string, ExtractionWithEvidence[]>();
 
@@ -126,6 +129,19 @@ export function mergeExtractions(
     const billingPeriods = sorted
       .map((i) => i.extraction.billingPeriod)
       .filter((b) => b !== 'unknown');
+    const billingPeriod = billingPeriods[0] ?? 'unknown';
+
+    // Evidence carries the email kind so lifecycle stays derivable later.
+    const evidence = sorted.map((i) => ({ ...i.evidence, kind: i.extraction.emailType }));
+
+    // Lifecycle: a cancellation newer than all activity, or evidence far
+    // staler than the billing cadence, means this subscription is over.
+    const lifecycle = assessLifecycle({
+      evidence,
+      billingPeriod,
+      ...(renewalDate ? { renewalDate } : {}),
+      now: nowMs,
+    });
 
     candidates.push({
       orgId: resolvedOrg?.id,
@@ -138,11 +154,16 @@ export function mergeExtractions(
       planKey: normalizeKey(ex.plan),
       ...(price !== undefined ? { price } : {}),
       currency: ex.currency ?? 'USD',
-      billingPeriod: billingPeriods[0] ?? 'unknown',
+      billingPeriod,
       ...(renewalDate ? { renewalDate } : {}),
       confidence: boosted,
-      status: boosted >= LIKELY_CONFIDENCE ? 'likely' : 'needs_review',
-      evidence: sorted.map((i) => i.evidence),
+      status:
+        lifecycle.state === 'ended'
+          ? 'ended'
+          : boosted >= LIKELY_CONFIDENCE
+            ? 'likely'
+            : 'needs_review',
+      evidence,
     });
   }
 
@@ -152,11 +173,18 @@ export function mergeExtractions(
 export type CandidateDecision =
   | { action: 'create'; candidate: RelationshipCandidate }
   | { action: 'update_evidence'; existingId: string; candidate: RelationshipCandidate }
-  | { action: 'skip'; reason: 'duplicate' | 'rejected_tombstone'; existingId: string };
+  | { action: 'skip'; reason: 'duplicate' | 'rejected_tombstone'; existingId: string }
+  /** Existing likely/needs_review candidate now looks ended — quiet demotion. */
+  | { action: 'mark_ended'; existingId: string; candidate: RelationshipCandidate }
+  /** Existing 'ended' relationship has fresh activity — resurface for review. */
+  | { action: 'reactivate'; existingId: string; candidate: RelationshipCandidate };
 
 /**
  * Diff candidates against the user's existing relationships.
  * - Same identity + existing rejected → skip (tombstone honored).
+ * - Lifecycle transitions: un-reviewed candidates that now look ended are
+ *   demoted; ended ones with fresh activity come back as needs_review.
+ *   User-decided states (confirmed/paused) are never auto-changed.
  * - Same identity otherwise → merge new evidence only.
  * - New identity → create.
  */
@@ -176,8 +204,23 @@ export function decideCandidates(
     if (match.status === 'rejected') {
       return { action: 'skip', reason: 'rejected_tombstone', existingId: match.id };
     }
+
     const knownMessageIds = new Set(match.evidence.map((e) => e.gmailMessageId));
     const newEvidence = candidate.evidence.filter((e) => !knownMessageIds.has(e.gmailMessageId));
+
+    // Lifecycle transitions beat plain evidence merging.
+    const awaitingReview = match.status === 'likely' || match.status === 'needs_review';
+    if (awaitingReview && candidate.status === 'ended') {
+      return { action: 'mark_ended', existingId: match.id, candidate };
+    }
+    if (match.status === 'ended' && candidate.status !== 'ended' && newEvidence.length > 0) {
+      return {
+        action: 'reactivate',
+        existingId: match.id,
+        candidate: { ...candidate, evidence: newEvidence },
+      };
+    }
+
     if (newEvidence.length === 0) {
       return { action: 'skip', reason: 'duplicate', existingId: match.id };
     }

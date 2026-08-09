@@ -26,7 +26,7 @@ Return ONLY a JSON object with this exact shape:
       "currency": "USD",
       "billingPeriod": "weekly|monthly|quarterly|yearly|one_time|unknown",
       "renewalDate": "YYYY-MM-DD or null",
-      "emailType": "receipt|renewal_notice|plan_confirmation|price_change|trial|other",
+      "emailType": "receipt|renewal_notice|plan_confirmation|price_change|trial|cancellation|other",
       "confidence": 0.96
     }
   ]
@@ -34,6 +34,9 @@ Return ONLY a JSON object with this exact shape:
 
 Rules:
 - Only include ACTUAL paid services/subscriptions this email is evidence of.
+- Cancellation/expiry confirmations ("your subscription has been canceled/ended")
+  ARE evidence — extract them with emailType "cancellation". They tell us the
+  relationship existed and when it ended.
 - Not a subscription/billing email (marketing, shipping, security, social)? Return {"subscriptions": []}.
 - Never invent prices or dates that are not stated. Omit unknown fields or use null.
 - price is the per-period amount as a number, no currency symbols.

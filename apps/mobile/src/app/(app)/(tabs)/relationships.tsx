@@ -11,7 +11,11 @@ import { Spacing } from '@/constants/theme';
 import { SkeletonCard } from '@/components/ui/skeleton';
 import { useGmailActions } from '@/features/gmail/use-gmail';
 import { RelationshipCard } from '@/features/relationships/relationship-card';
-import { useRelationships, type RelationshipDoc } from '@/features/relationships/use-relationships';
+import {
+  splitCandidatesByLifecycle,
+  useRelationships,
+  type RelationshipDoc,
+} from '@/features/relationships/use-relationships';
 import { useUserDoc } from '@/features/user/use-user-doc';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -45,6 +49,8 @@ export default function RelationshipsScreen() {
   const { userDoc } = useUserDoc();
   const { syncNow } = useGmailActions();
   const [refreshing, setRefreshing] = useState(false);
+  // Session-stable clock for lifecycle grouping (purity rules).
+  const [nowMs] = useState(() => Date.now());
 
   const gmailConnected = userDoc?.gmail?.connected === true;
 
@@ -60,12 +66,13 @@ export default function RelationshipsScreen() {
     }
   }, [gmailConnected, syncNow]);
 
-  const needsReview = relationships.filter(
-    (r) => r.status === 'likely' || r.status === 'needs_review',
-  );
+  // Lifecycle-aware grouping: candidates that look canceled/lapsed sit under
+  // "Past", never nagging for review.
+  const { active: needsReview, ended } = splitCandidatesByLifecycle(relationships, nowMs);
   const watching = relationships.filter((r) => r.status === 'confirmed');
   const paused = relationships.filter((r) => r.status === 'paused');
-  const visible = needsReview.length + watching.length + paused.length;
+  const past = ended.map((e) => e.relationship);
+  const visible = needsReview.length + watching.length + paused.length + past.length;
 
   return (
     <Screen
@@ -131,6 +138,7 @@ export default function RelationshipsScreen() {
           <Section title="Needs your review" items={needsReview} />
           <Section title="Watching" items={watching} />
           <Section title="Paused" items={paused} />
+          <Section title="Past services" items={past} />
         </>
       )}
     </Screen>

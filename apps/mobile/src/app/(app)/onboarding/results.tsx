@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, updateDoc, writeBatch } from 'firebase/firestore';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -10,24 +10,43 @@ import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/features/auth/auth-context';
-import { RelationshipCard } from '@/features/relationships/relationship-card';
-import { pendingReview, useRelationships } from '@/features/relationships/use-relationships';
+import { OrgMark, RelationshipCard } from '@/features/relationships/relationship-card';
+import {
+  splitCandidatesByLifecycle,
+  useRelationships,
+} from '@/features/relationships/use-relationships';
 import { useTheme } from '@/hooks/use-theme';
 import { db } from '@/lib/firebase';
 
 export default function OnboardingResults() {
   const theme = useTheme();
   const { user } = useAuth();
-  const { relationships, approve, reject, loading } = useRelationships();
+  const { relationships, approve, reject, loading, updateRelationship } = useRelationships();
   const [finishing, setFinishing] = useState(false);
+  // Session-stable clock (purity rules; day-level granularity is plenty).
+  const [nowMs] = useState(() => Date.now());
+  const [showPast, setShowPast] = useState(false);
 
-  const candidates = pendingReview(relationships);
+  const { active, ended } = splitCandidatesByLifecycle(relationships, nowMs);
   const confirmed = relationships.filter((r) => r.status === 'confirmed');
 
   async function finish() {
     if (!user) return;
     setFinishing(true);
     try {
+      // Converge: anything still displayed as "looks finished" is persisted as
+      // ended so every screen (and future scans) agrees. No taps required.
+      const toPersist = ended.filter((e) => e.relationship.status !== 'ended');
+      if (toPersist.length > 0) {
+        const batch = writeBatch(db);
+        for (const item of toPersist) {
+          batch.update(doc(db, 'users', user.uid, 'relationships', item.relationship.id), {
+            status: 'ended',
+            updatedAt: Date.now(),
+          });
+        }
+        await batch.commit();
+      }
       await updateDoc(doc(db, 'users', user.uid), {
         onboardingComplete: true,
         updatedAt: Date.now(),
@@ -51,7 +70,7 @@ export default function OnboardingResults() {
         </ThemedText>
       </View>
 
-      {candidates.length === 0 && !loading ? (
+      {active.length === 0 && !loading ? (
         <Card style={styles.emptyCard}>
           <Ionicons
             name={confirmed.length > 0 ? 'checkmark-circle' : 'search-outline'}
@@ -64,12 +83,12 @@ export default function OnboardingResults() {
           <ThemedText themeColor="textSecondary" style={styles.centerText}>
             {confirmed.length > 0
               ? `We’re watching ${confirmed.length} service${confirmed.length === 1 ? '' : 's'} for you.`
-              : 'No subscription emails surfaced. You can add services manually from the Services tab.'}
+              : 'No current subscriptions surfaced. You can add services manually from the Services tab.'}
           </ThemedText>
         </Card>
       ) : (
         <View style={styles.list}>
-          {candidates.map((rel) => (
+          {active.map((rel) => (
             <RelationshipCard key={rel.id} relationship={rel}>
               <View style={[styles.actionsRow, { borderTopColor: theme.border }]}>
                 <Pressable
@@ -89,7 +108,6 @@ export default function OnboardingResults() {
                   onPress={() => approve(rel.id)}
                   style={({ pressed }) => [
                     styles.actionBtn,
-                    styles.approveBtn,
                     { backgroundColor: theme.accentSoft, opacity: pressed ? 0.7 : 1 },
                   ]}
                 >
@@ -104,6 +122,69 @@ export default function OnboardingResults() {
         </View>
       )}
 
+      {ended.length > 0 ? (
+        <View style={styles.pastSection}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={showPast ? 'Hide past services' : 'Show past services'}
+            onPress={() => setShowPast(!showPast)}
+            style={styles.pastHeader}
+          >
+            <View style={styles.pastHeaderText}>
+              <ThemedText type="subtitle" themeColor="textSecondary">
+                These look finished
+              </ThemedText>
+              <ThemedText type="caption" themeColor="textTertiary">
+                {ended.length} service{ended.length === 1 ? '' : 's'} that seem canceled or lapsed —
+                we won’t watch them. Nothing to do here.
+              </ThemedText>
+            </View>
+            <Ionicons
+              name={showPast ? 'chevron-up' : 'chevron-down'}
+              size={18}
+              color={theme.textTertiary}
+            />
+          </Pressable>
+
+          {showPast
+            ? ended.map(({ relationship: rel, endedReason }) => (
+                <Card key={rel.id} style={styles.pastCard}>
+                  <View style={styles.pastRow}>
+                    <View style={styles.pastMark}>
+                      <OrgMark name={rel.orgName} />
+                    </View>
+                    <View style={styles.pastBody}>
+                      <ThemedText type="smallBold" themeColor="textSecondary" numberOfLines={1}>
+                        {[rel.orgName, rel.productName].filter(Boolean).join(' · ')}
+                      </ThemedText>
+                      {endedReason ? (
+                        <ThemedText type="caption" themeColor="textTertiary">
+                          {endedReason}
+                        </ThemedText>
+                      ) : null}
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Still using ${rel.orgName}`}
+                      onPress={() =>
+                        updateRelationship(rel.id, { status: 'confirmed', confidence: 1 })
+                      }
+                      style={({ pressed }) => [
+                        styles.stillActiveBtn,
+                        { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.7 : 1 },
+                      ]}
+                    >
+                      <ThemedText type="caption" themeColor="textSecondary">
+                        Still active?
+                      </ThemedText>
+                    </Pressable>
+                  </View>
+                </Card>
+              ))
+            : null}
+        </View>
+      ) : null}
+
       {confirmed.length > 0 ? (
         <ThemedText type="small" themeColor="textSecondary" style={styles.centerText}>
           {confirmed.length} approved so far
@@ -111,7 +192,7 @@ export default function OnboardingResults() {
       ) : null}
 
       <Button
-        title={candidates.length > 0 ? 'Finish — watch approved services' : 'Continue to the app'}
+        title={active.length > 0 ? 'Finish — watch approved services' : 'Continue to the app'}
         onPress={finish}
         loading={finishing}
       />
@@ -140,5 +221,21 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.two,
     borderRadius: 999,
   },
-  approveBtn: {},
+  pastSection: { gap: Spacing.two },
+  pastHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingVertical: Spacing.one,
+  },
+  pastHeaderText: { flex: 1, gap: 2 },
+  pastCard: { opacity: 0.75, paddingVertical: Spacing.two },
+  pastRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  pastMark: { transform: [{ scale: 0.8 }] },
+  pastBody: { flex: 1, gap: 1 },
+  stillActiveBtn: {
+    paddingHorizontal: Spacing.two + 2,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
 });
