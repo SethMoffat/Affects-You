@@ -20,3 +20,6 @@ export { gmailDailySync, gmailSyncNow } from './ingestion/sync';
 
 // Radar Worker — source monitoring + change detection
 export { radarScheduler, onSourceFetch, scanSourceNow } from './radar/worker';
+
+// Impact Engine — ChangeEvent × Relationships → Impacts
+export { onImpactMatch } from './impact/worker';

@@ -112,3 +112,27 @@ A running log, per phase. Newest entries at the bottom of each section.
   redelivered jobs collapse into one event.
 - **Snapshots**: text in Cloud Storage keyed by content hash (free dedupe),
   metadata in Firestore.
+
+## Phase 5 — Impact Engine
+
+- **Query-first fan-out**: candidates come from two collection-group queries
+  (`orgId ==` and `orgKey ==`, status in confirmed/likely) so unlinked/manual
+  relationships are matched too. No user scans; no model in the narrowing path.
+- **Deterministic verdicts with three outcomes**: applies / not_applicable /
+  ambiguous. Rules cover product scope (id or normalized-key match; org-wide
+  types cover product-less relationships), plan scope (registry alias
+  resolution), and geography (relationship country, then profile country).
+- **AI only on 'ambiguous'** (e.g. plan-specific change, user's plan unknown):
+  Gemini answers applies/reason/confidence under ImpactResolutionSchema; a
+  missing or invalid "yes" means NO impact — conservative by construction.
+- **Unknown region + geo-limited change**: impact is created but confidence is
+  multiplied to land below the notify threshold — visible in-app, no push/email.
+- **Money deltas**: new price for the user's plan (or a single unattributed
+  price) minus old price, falling back to the user's own recorded price;
+  annualized via shared money helpers. A price attributed to a different plan
+  never produces a delta.
+- **Copy is composed from facts**: reason cites the user's product/plan and
+  renewal-after-effective-date timing; consequence states the signed
+  per-period and annual delta ("increases about $10/month ($120/year)").
+- **Idempotency**: deterministic impact ids + `create()`, and a per-event
+  `impactsProcessedAt` guard so redelivered jobs never double-fan-out.
