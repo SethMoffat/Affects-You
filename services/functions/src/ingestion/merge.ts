@@ -1,6 +1,7 @@
 import {
   assessLifecycle,
   buildAliasIndex,
+  domainKey,
   keySubsetOf,
   keysCompatible,
   normalizeKey,
@@ -53,6 +54,8 @@ export interface RegistryIndexes {
   orgIndex: Map<string, AliasEntry>;
   /** productKey lookups scoped by orgId: `${orgId}:${productKey}` -> product. */
   productByOrgAndKey: Map<string, { id: string; name: string }>;
+  /** Registrable official sender domains per orgId — cancellation trust anchor. */
+  domainsByOrgId: Map<string, Set<string>>;
 }
 
 export function buildRegistryIndexes(
@@ -62,6 +65,10 @@ export function buildRegistryIndexes(
   const orgIndex = buildAliasIndex(
     orgs.map((o) => ({ id: o.id, canonicalName: o.name, keys: [o.name, ...o.aliases] })),
   );
+  const domainsByOrgId = new Map<string, Set<string>>();
+  for (const org of orgs) {
+    domainsByOrgId.set(org.id, new Set((org.domains ?? []).map((d) => domainKey(d))));
+  }
   const productByOrgAndKey = new Map<string, { id: string; name: string }>();
   for (const [orgId, products] of productsByOrg) {
     for (const p of products) {
@@ -71,7 +78,7 @@ export function buildRegistryIndexes(
       }
     }
   }
-  return { orgIndex, productByOrgAndKey };
+  return { orgIndex, productByOrgAndKey, domainsByOrgId };
 }
 
 /** Confidence ≥ this → 'likely'; below → 'needs_review'. */
@@ -227,16 +234,54 @@ function consolidateGroups(groups: Group[]): Group[] {
 }
 
 /**
+ * P1-5 guard: a cancellation is lifecycle evidence with the power to silence
+ * a user's monitoring — so its SENDER must actually be the organization it
+ * claims to cancel. Registry orgs: strict registrable-domain match against
+ * official domains. Unregistered orgs: the sender domain must name the org
+ * ("fastmail.com" for Fastmail). Anything else — including a missing sender
+ * domain — is treated as an ordinary email, never as a cancellation.
+ */
+function cancellationSenderTrusted(
+  item: ExtractionWithEvidence,
+  registry: RegistryIndexes,
+): boolean {
+  const sender = item.evidence.senderDomain;
+  if (!sender) return false;
+  const senderKey = domainKey(sender);
+  const resolvedOrg = registry.orgIndex.get(normalizeKey(item.extraction.organization));
+  if (resolvedOrg) {
+    const domains = registry.domainsByOrgId.get(resolvedOrg.id);
+    if (domains && domains.size > 0) return domains.has(senderKey);
+  }
+  const orgKey = resolvedOrg
+    ? normalizeKey(resolvedOrg.canonicalName)
+    : normalizeKey(item.extraction.organization);
+  const root = senderKey.split('.')[0] ?? '';
+  if (!root || !orgKey) return false;
+  const squashed = orgKey.replace(/\s/g, '');
+  return orgKey.split(' ').includes(root) || squashed.includes(root) || root.includes(squashed);
+}
+
+/**
  * Group extractions by logical identity (org+product+plan), fold compatible
  * groups, and merge each into one candidate: newest renewal date,
  * most-supported price, max confidence, deduped evidence.
  */
 export function mergeExtractions(
-  items: ExtractionWithEvidence[],
+  rawItems: ExtractionWithEvidence[],
   registry: RegistryIndexes,
   /** Clock injection — lifecycle staleness is judged against this. */
   nowMs: number,
 ): RelationshipCandidate[] {
+  // Untrusted-sender cancellations are demoted to 'other' BEFORE any
+  // grouping/folding/lifecycle logic sees them, so a forged email can
+  // never end a real subscription (P1-5).
+  const items = rawItems.map((item) =>
+    item.extraction.emailType === 'cancellation' && !cancellationSenderTrusted(item, registry)
+      ? { ...item, extraction: { ...item.extraction, emailType: 'other' as const } }
+      : item,
+  );
+
   const groupsByKey = new Map<string, Group>();
 
   for (const item of items) {

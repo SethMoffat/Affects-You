@@ -13,7 +13,7 @@
 |---|---|
 | **Overall result** | **PASS WITH ISSUES** — all issues triaged; every P0/P1 found was fixed and re-verified in-sim before this report |
 | **P0 issues** | **0** found (cross-user isolation, data corruption, crashes: all clean) |
-| **P1 issues** | **5** — 4 found & fixed this cycle, 1 open (forged-cancellation hardening) |
+| **P1 issues** | **5 — all fixed** (the fifth, forged-cancellation hardening, was closed after this report's first edition; see P1-5) |
 | **P2 issues** | **8** — 6 found & fixed, 2 open (documented below) |
 | **P3 issues** | **6** — open, none launch-blocking |
 | Simulated users | **500** (150 light / 200 normal / 100 heavy / 50 whale) |
@@ -91,10 +91,11 @@ The simulation ran **three times**: run 1 exposed the bugs, fixes were applied, 
 - **Fix:** the scan now stamps `scanStartedAt`; a `scanning` status older than 30 minutes is treated as stale and a new scan is allowed.
 - **Launch blocking:** yes — **fixed**.
 
-#### P1-5 · Forged-email cancellation suppression (analysis finding) — OPEN ⚠️
+#### P1-5 · Forged-email cancellation suppression (analysis finding) — FIXED ✅
 - **What happened:** By-inspection finding (not simulated): extraction ties evidence to whatever organization the email *claims*. A crafted email from `evil.com` with body "Your Netflix subscription has been canceled" extracts as a Netflix cancellation, folds into the user's real Netflix relationship, and can flip it to `ended` — **silencing future price-increase alerts** for that service. The reverse (forging activity) is lower-impact.
-- **Recommended fix:** require sender-domain consistency for `cancellation`-kind evidence — the registry already stores official domains; unresolved orgs can fall back to comparing the evidence's own historical sender domains.
-- **Launch blocking:** **yes — fix before production.** Contained change in the evidence-classification path.
+- **Fix:** a cancellation is now trusted only when its sender is verifiably the organization it claims to cancel — registry orgs require a registrable-domain match against the official domains (subdomains resolve correctly: `mail.adobe.com` → `adobe.com`); unregistered orgs require the sender domain to *name* the org (`fastmail.com` for Fastmail); a missing sender domain is never trusted. Untrusted cancellations are demoted to ordinary evidence **before** any grouping, folding, or lifecycle logic runs, so they can never end a subscription — deterministically sealed at the single choke point where evidence earns its kind (`mergeExtractions`). Four regression tests cover forged-registry, forged-unregistered, legitimate-subdomain, and missing-sender cases.
+- **Known conservative trade-off:** genuine cancellations sent by third-party billing intermediaries (e.g. a Patreon-billed creator) are also demoted — the subscription then ends via staleness/curation instead of instantly. A stale entry beats a spoofable kill switch.
+- **Launch blocking:** yes — **fixed**.
 
 ---
 
@@ -144,15 +145,14 @@ Emails whose extraction output never validates were retried on every scan/sync f
 
 ## Fix Before Production
 
-Ordered most → least important. Items 1–2 are the gate; 3–5 are strongly recommended fast-follows.
+Ordered most → least important. Item 1 is the remaining gate; 2–4 are strongly recommended fast-follows.
 
-1. **P1-5 — Sender-domain consistency for cancellation evidence.** The only open issue that lets a third party manipulate a user's monitoring. Small, contained fix.
-2. **Operational blockers (pre-existing):** set a real `RESEND_API_KEY` (email alerts currently stub-fail closed) and rotate the Gemini key that traveled through chat.
-3. **P2-7 — Cache the Organization Registry across scans** (cost hygiene before scale).
-4. **P2-8 — Parallelize impact fan-out + cache country lookups** (headroom for popular-provider events).
-5. **P2-2 — "Which one did you cancel?" review prompt** for org-level ambiguous cancellations (product/UX work; the safe default ships fine without it).
+1. **Operational blockers (pre-existing):** set a real `RESEND_API_KEY` (email alerts currently stub-fail closed) and rotate the Gemini key that traveled through chat.
+2. **P2-7 — Cache the Organization Registry across scans** (cost hygiene before scale).
+3. **P2-8 — Parallelize impact fan-out + cache country lookups** (headroom for popular-provider events).
+4. **P2-2 — "Which one did you cancel?" review prompt** for org-level ambiguous cancellations (product/UX work; the safe default ships fine without it).
 
-Everything else found by this test is either **already fixed and re-verified** (all four P1s, six P2s — each with unit regression tests, 194 passing) or catalogued as P3.
+Every code-level P1 from this test is now **fixed and re-verified** (all five P1s, six P2s — each with unit regression tests, 198 passing). The rest is catalogued as P3.
 
 ---
 

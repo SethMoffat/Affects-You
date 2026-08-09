@@ -55,23 +55,29 @@ const item = (
   overrides: Partial<ExtractionWithEvidence['extraction']>,
   messageId = 'msg1',
   messageDate = 1000,
-): ExtractionWithEvidence => ({
-  extraction: {
-    organization: 'Adobe',
-    product: 'Creative Cloud',
-    plan: 'Individual',
-    billingPeriod: 'monthly',
-    emailType: 'receipt',
-    confidence: 0.9,
-    ...overrides,
-  } as ExtractionWithEvidence['extraction'],
-  evidence: {
-    gmailMessageId: messageId,
-    snippetHash: `hash-${messageId}`,
-    extractedAt: 1,
-    messageDate,
-  },
-});
+): ExtractionWithEvidence => {
+  const organization = (overrides.organization as string | undefined) ?? 'Adobe';
+  return {
+    extraction: {
+      organization: 'Adobe',
+      product: 'Creative Cloud',
+      plan: 'Individual',
+      billingPeriod: 'monthly',
+      emailType: 'receipt',
+      confidence: 0.9,
+      ...overrides,
+    } as ExtractionWithEvidence['extraction'],
+    evidence: {
+      gmailMessageId: messageId,
+      snippetHash: `hash-${messageId}`,
+      extractedAt: 1,
+      messageDate,
+      // Sender matches the claimed org (the honest case) — forged-sender
+      // tests override this explicitly.
+      senderDomain: `${organization.trim().toLowerCase().split(/\s+/)[0]}.com`,
+    },
+  };
+};
 
 describe('mergeExtractions', () => {
   it('groups duplicate emails into one candidate with merged evidence', () => {
@@ -375,6 +381,63 @@ describe('lifecycle regressions (adversarial review findings)', () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]!.status).toBe('ended');
+  });
+});
+
+describe('forged-sender cancellation guard (P1-5)', () => {
+  const DAY = 24 * 3_600_000;
+  const NOW = Date.parse('2026-08-09T00:00:00Z');
+  const days = (n: number) => NOW - n * DAY;
+
+  const forge = (org: string, sender: string, messageId: string, daysAgo: number) => {
+    const forged = item({ organization: org, emailType: 'cancellation' }, messageId, days(daysAgo));
+    forged.evidence.senderDomain = sender;
+    return forged;
+  };
+
+  it('a cancellation from an unrelated domain cannot end a registry org subscription', () => {
+    const merged = mergeExtractions(
+      [item({}, 'r1', days(10)), forge('Adobe', 'evil-corp.com', 'atk', 2)],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.status).not.toBe('ended');
+    // The forged email is demoted to ordinary evidence, never 'cancellation'.
+    expect(merged[0]!.evidence.find((e) => e.gmailMessageId === 'atk')?.kind).toBe('other');
+  });
+
+  it('a genuine cancellation from an official registry domain still ends it', () => {
+    const legit = item({ emailType: 'cancellation' }, 'c1', days(2));
+    legit.evidence.senderDomain = 'mail.adobe.com'; // subdomain of the official domain
+    const merged = mergeExtractions([item({}, 'r1', days(10)), legit], registry, NOW);
+    expect(merged[0]!.status).toBe('ended');
+  });
+
+  it('unregistered orgs: the sender must NAME the org', () => {
+    const good = mergeExtractions(
+      [forge('Fastmail', 'fastmail.com', 'g1', 2)],
+      registry,
+      NOW,
+    );
+    expect(good[0]!.status).toBe('ended');
+
+    const bad = mergeExtractions(
+      [
+        item({ organization: 'Fastmail' }, 'r1', days(10)),
+        forge('Fastmail', 'totally-legit-billing.com', 'b1', 2),
+      ],
+      registry,
+      NOW,
+    );
+    expect(bad[0]!.status).not.toBe('ended');
+  });
+
+  it('a cancellation with no sender domain at all is never trusted', () => {
+    const anon = item({ emailType: 'cancellation' }, 'c1', days(2));
+    delete (anon.evidence as { senderDomain?: string }).senderDomain;
+    const merged = mergeExtractions([item({}, 'r1', days(10)), anon], registry, NOW);
+    expect(merged[0]!.status).not.toBe('ended');
   });
 });
 

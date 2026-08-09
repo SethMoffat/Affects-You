@@ -1,47 +1,47 @@
 {
-  "startedAt": "2026-08-09T21:36:51.658Z",
-  "totalMs": 149421,
-  "peakHeapMb": 1927,
+  "startedAt": "2026-08-09T22:13:19.044Z",
+  "totalMs": 146451,
+  "peakHeapMb": 1916,
   "phases": [
     {
       "name": "setup",
-      "ms": 1407
+      "ms": 1304
     },
     {
       "name": "seed",
-      "ms": 1004
+      "ms": 1049
     },
     {
       "name": "ingestion",
-      "ms": 59395
+      "ms": 57561
     },
     {
       "name": "ingestion-checks",
-      "ms": 1523
+      "ms": 1395
     },
     {
       "name": "rescan",
-      "ms": 3529
+      "ms": 3531
     },
     {
       "name": "confirm",
-      "ms": 1814
+      "ms": 1717
     },
     {
       "name": "radar",
-      "ms": 1608
+      "ms": 1628
     },
     {
       "name": "impact",
-      "ms": 61220
+      "ms": 61113
     },
     {
       "name": "alerts",
-      "ms": 15685
+      "ms": 14995
     },
     {
       "name": "failure-injection",
-      "ms": 1491
+      "ms": 1369
     }
   ],
   "counters": {
