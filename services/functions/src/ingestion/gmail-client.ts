@@ -1,7 +1,13 @@
-import { google, type gmail_v1 } from 'googleapis';
+// Deep imports on purpose: the `googleapis` metapackage bundles every Google
+// API (~31MB) and loading it at cold start exceeds small memory limits.
+// The gmail sub-API + auth library keep the bundle and heap small.
+import { OAuth2Client } from 'google-auth-library';
+import { gmail as gmailApi, type gmail_v1 } from 'googleapis/build/src/apis/gmail';
 import { decryptSecret } from '../lib/crypto';
 import { COL, db, FieldValue, now } from '../lib/firestore';
 import { log } from '../lib/logger';
+
+export type { gmail_v1 };
 
 /** The ONLY Gmail scope this product ever requests. */
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -15,8 +21,8 @@ export interface OAuthConfig {
 
 export function makeOAuthClient(
   cfg: Pick<OAuthConfig, 'clientId' | 'clientSecret' | 'redirectUri'>,
-) {
-  return new google.auth.OAuth2(cfg.clientId, cfg.clientSecret, cfg.redirectUri);
+): OAuth2Client {
+  return new OAuth2Client(cfg.clientId, cfg.clientSecret, cfg.redirectUri);
 }
 
 /**
@@ -48,7 +54,7 @@ export async function getGmailForUser(
     throw err;
   }
 
-  return google.gmail({ version: 'v1', auth });
+  return gmailApi({ version: 'v1', auth });
 }
 
 export async function markGmailDisconnected(uid: string, reason?: string): Promise<void> {

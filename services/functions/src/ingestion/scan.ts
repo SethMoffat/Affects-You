@@ -1,6 +1,6 @@
 import { onMessagePublished } from 'firebase-functions/v2/pubsub';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
-import type { gmail_v1 } from 'googleapis';
+import type { gmail_v1 } from 'googleapis/build/src/apis/gmail';
 import {
   OrganizationSchema,
   ProductSchema,

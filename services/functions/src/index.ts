@@ -8,6 +8,11 @@
  *   src/ingestion/  — Ingestion Worker: Gmail scan + incremental sync
  *   src/radar/      — Radar Worker: source fetching, change detection, impacts
  */
+import { setGlobalOptions } from 'firebase-functions/v2';
+
+// All functions share one esbuild bundle; 512MiB gives comfortable headroom
+// over the 256MiB default that a cold start of the full bundle can exceed.
+setGlobalOptions({ region: 'us-central1', memory: '512MiB' });
 
 // Main API
 export { health } from './api/health';
