@@ -1,6 +1,7 @@
 import type { Relationship } from '@affects-you/shared';
 import {
   buildRegistryIndexes,
+  consolidateExisting,
   decideCandidates,
   mergeExtractions,
   type ExtractionWithEvidence,
@@ -374,5 +375,451 @@ describe('lifecycle regressions (adversarial review findings)', () => {
     );
     expect(merged).toHaveLength(1);
     expect(merged[0]!.status).toBe('ended');
+  });
+});
+
+describe('duplicate folding (refined delivery)', () => {
+  const DAY = 24 * 3_600_000;
+  const NOW = Date.parse('2026-08-09T00:00:00Z');
+  const days = (n: number) => NOW - n * DAY;
+
+  it('folds generic receipts into their specific sibling — one candidate, specific identity', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Netflix', product: '', plan: '' }, 'g1', days(10)),
+        item({ organization: 'Netflix', product: '', plan: 'Premium' }, 's1', days(40)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.planKey).toBe('premium');
+    expect(merged[0]!.planName).toBe('Premium');
+    expect(merged[0]!.evidence).toHaveLength(2);
+  });
+
+  it('a product that just repeats the company name does not splinter identity', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Netflix', product: 'Netflix', plan: 'Premium' }, 'a', days(5)),
+        item({ organization: 'Netflix', product: '', plan: 'Premium' }, 'b', days(10)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.productKey).toBe('');
+  });
+
+  it('word-subset plan variants merge ("Premium" ⊆ "Premium Individual")', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Spotify', product: '', plan: 'Premium' }, 'a', days(5)),
+        item({ organization: 'Spotify', product: '', plan: 'Premium Individual' }, 'b', days(10)),
+        item({ organization: 'Spotify', product: '', plan: 'Premium Individual' }, 'c', days(40)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.planKey).toBe('premium individual');
+    expect(merged[0]!.evidence).toHaveLength(3);
+  });
+
+  it('one email extracted under two name variants counts once', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Netflix', product: '', plan: '' }, 'same', days(5)),
+        item({ organization: 'Netflix', product: 'Netflix', plan: 'Premium' }, 'same', days(5)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.evidence).toHaveLength(1);
+  });
+
+  it('with several INCOMPATIBLE plans, the generic group stands alone (no guessing)', () => {
+    // Merging the generic receipts into either plan could contaminate the
+    // wrong one — deterministic code refuses; curation may merge later.
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Netflix', product: '', plan: '' }, 'g', days(3)),
+        item({ organization: 'Netflix', product: '', plan: 'Premium' }, 'p1', days(20)),
+        item({ organization: 'Netflix', product: '', plan: 'Basic' }, 'b1', days(300)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(3);
+  });
+
+  it('never merges sibling products that only share a brand word (Xbox case)', () => {
+    // 'xbox' ⊑ 'xbox game pass ultimate' AND 'xbox' ⊑ 'xbox live gold', but
+    // GPU and Live Gold are two REAL subscriptions — none of the three may
+    // swallow the others.
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Microsoft', product: 'Xbox', plan: '' }, 'x1', days(5)),
+        item({ organization: 'Microsoft', product: 'Xbox', plan: '' }, 'x2', days(35)),
+        item({ organization: 'Microsoft', product: 'Xbox', plan: '' }, 'x3', days(65)),
+        item(
+          { organization: 'Microsoft', product: 'Xbox Game Pass Ultimate', plan: '' },
+          'gpu',
+          days(10),
+        ),
+        item({ organization: 'Microsoft', product: 'Xbox Live Gold', plan: '' }, 'gold', days(12)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(3);
+    expect(merged.find((m) => m.productKey === 'xbox game pass ultimate')?.evidence).toHaveLength(1);
+    expect(merged.find((m) => m.productKey === 'xbox live gold')?.evidence).toHaveLength(1);
+  });
+
+  it('product-slot and plan-slot groups never cross-merge (Kindle/Audible case)', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Amazon', product: 'Kindle Unlimited', plan: '' }, 'k1', days(10)),
+        item({ organization: 'Amazon', product: 'Kindle Unlimited', plan: '' }, 'k2', days(40)),
+        item(
+          {
+            organization: 'Amazon',
+            product: '',
+            plan: 'Audible Premium Plus',
+            price: 14.95,
+          },
+          'a1',
+          days(5),
+        ),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(2);
+    const kindle = merged.find((m) => m.productKey === 'kindle unlimited');
+    expect(kindle?.evidence).toHaveLength(2);
+    expect(kindle?.price).toBeUndefined(); // Audible's price stays with Audible
+  });
+
+  it('an ambiguous org-level cancellation stands alone instead of killing a sibling', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'Amazon', product: 'Audible', plan: '' }, 'au1', days(30)),
+        item({ organization: 'Amazon', product: 'Audible', plan: '' }, 'au2', days(60)),
+        item({ organization: 'Amazon', product: 'Kindle Unlimited', plan: '' }, 'k1', days(40)),
+        item(
+          { organization: 'Amazon', product: '', plan: '', emailType: 'cancellation' },
+          'c1',
+          days(1),
+        ),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(3);
+    expect(merged.find((m) => m.productKey === 'audible')?.status).not.toBe('ended');
+    expect(merged.find((m) => m.productKey === '')?.status).toBe('ended');
+  });
+
+  it('price and currency always come from the same email', () => {
+    const merged = mergeExtractions(
+      [
+        item({ price: 9.99, currency: 'EUR' }, 'eur', days(2)),
+        item({ currency: 'USD' }, 'usd', days(1)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged[0]!.price).toBe(9.99);
+    expect(merged[0]!.currency).toBe('EUR');
+  });
+
+  it('two extractions from ONE email never earn the multi-email confidence boost', () => {
+    const merged = mergeExtractions(
+      [
+        item({ confidence: 0.82, plan: '' }, 'same', days(2)),
+        item({ confidence: 0.82, plan: 'Individual' }, 'same', days(2)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.status).toBe('needs_review'); // 0.82, no boost
+  });
+
+  it('numeric tiers never merge by containment ("tier 1" vs "tier 12")', () => {
+    const merged = mergeExtractions(
+      [
+        item({ organization: 'CloudCo', product: '', plan: 'Tier 1' }, 'a', days(5)),
+        item({ organization: 'CloudCo', product: '', plan: 'Tier 12' }, 'b', days(5)),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(2);
+  });
+});
+
+describe('compatible matching against stored docs (refined delivery)', () => {
+  const DAY = 24 * 3_600_000;
+  const NOW = Date.parse('2026-08-09T00:00:00Z');
+  const days = (n: number) => NOW - n * DAY;
+
+  const netflixItem = (plan: string, msgId: string, date: number) =>
+    item({ organization: 'Netflix', product: '', plan, price: 22.99 }, msgId, date);
+
+  const genericStored = (overrides: Partial<Relationship> = {}) =>
+    existingRelFactory({
+      id: 'gen',
+      orgName: 'Netflix',
+      orgKey: 'netflix',
+      productName: '',
+      productKey: '',
+      planName: '',
+      planKey: '',
+      status: 'likely',
+      evidence: [
+        { gmailMessageId: 'old', snippetHash: 'h', extractedAt: 1, messageDate: days(30) },
+      ],
+      ...overrides,
+    });
+
+  it('a specific candidate updates the stored generic doc instead of creating a double', () => {
+    const [candidate] = mergeExtractions([netflixItem('Premium', 'n1', days(5))], registry, NOW);
+    const decisions = decideCandidates([candidate!], [genericStored()], NOW);
+    expect(decisions[0]!.action).toBe('update_evidence');
+    if (decisions[0]!.action === 'update_evidence') {
+      expect(decisions[0]!.patch).toMatchObject({ planKey: 'premium', planName: 'Premium' });
+    }
+  });
+
+  it('never sharpens the identity of user-confirmed docs', () => {
+    const [candidate] = mergeExtractions([netflixItem('Premium', 'n1', days(5))], registry, NOW);
+    const decisions = decideCandidates(
+      [candidate!],
+      [genericStored({ status: 'confirmed' })],
+      NOW,
+    );
+    expect(decisions[0]!.action).toBe('update_evidence');
+    if (decisions[0]!.action === 'update_evidence') {
+      expect(decisions[0]!.patch).toBeUndefined();
+    }
+  });
+
+  it('a rejected specific variant tombstones its generic candidate', () => {
+    const [candidate] = mergeExtractions([netflixItem('', 'n1', days(5))], registry, NOW);
+    const decisions = decideCandidates(
+      [candidate!],
+      [genericStored({ planKey: 'premium', planName: 'Premium', status: 'rejected' })],
+      NOW,
+    );
+    expect(decisions[0]).toMatchObject({ action: 'skip', reason: 'rejected_tombstone' });
+  });
+
+  it('two different plans never both rewrite the same generic doc', () => {
+    const candidates = mergeExtractions(
+      [netflixItem('Premium', 'p', days(5)), netflixItem('Basic', 'b', days(5))],
+      registry,
+      NOW,
+    );
+    expect(candidates).toHaveLength(2);
+    const decisions = decideCandidates(candidates, [genericStored()], NOW);
+    const actions = decisions.map((d) => d.action).sort();
+    expect(actions).toEqual(['create', 'update_evidence']);
+  });
+
+  it('a generic candidate facing two incompatible stored docs stands alone (no wrong-kill)', () => {
+    // Org-level cancellation candidate; stored Premium AND Basic docs. It
+    // must not pick one and mark_ended it — it creates its own entry.
+    const [candidate] = mergeExtractions(
+      [
+        item(
+          { organization: 'Netflix', product: '', plan: '', emailType: 'cancellation' },
+          'c1',
+          days(1),
+        ),
+      ],
+      registry,
+      NOW,
+    );
+    const premium = genericStored({ id: 'p', planKey: 'premium', planName: 'Premium' });
+    const basic = genericStored({ id: 'b', planKey: 'basic', planName: 'Basic' });
+    const decisions = decideCandidates([candidate!], [premium, basic], NOW);
+    expect(decisions[0]!.action).toBe('create');
+  });
+
+  it('legacy docs whose product repeats the org still match their clean twin', () => {
+    // Old algorithm wrote productKey === orgKey ('Netflix / Netflix').
+    const legacy = genericStored({
+      id: 'legacy',
+      productKey: 'netflix',
+      productName: 'Netflix',
+      planKey: 'premium',
+      planName: 'Premium',
+    });
+    const [candidate] = mergeExtractions([netflixItem('Premium', 'n1', days(5))], registry, NOW);
+    const decisions = decideCandidates([candidate!], [legacy], NOW);
+    expect(decisions[0]!.action).toBe('update_evidence');
+  });
+
+  it('a tombstone absorbs ANY number of compatible candidates without being claimed', () => {
+    // Rejected generic "Netflix" tombstone; Premium and Basic candidates
+    // both hit it. The second must NOT slip past a "claimed" tombstone and
+    // resurrect the identity.
+    const rejected = genericStored({ id: 'tomb', status: 'rejected' });
+    const candidates = mergeExtractions(
+      [netflixItem('Premium', 'p1', days(5)), netflixItem('Basic', 'b1', days(6))],
+      registry,
+      NOW,
+    );
+    expect(candidates).toHaveLength(2);
+    const decisions = decideCandidates(candidates, [rejected], NOW);
+    for (const d of decisions) {
+      expect(d).toMatchObject({ action: 'skip', reason: 'rejected_tombstone' });
+    }
+  });
+});
+
+describe('consolidateExisting (stored duplicate cleanup)', () => {
+  it('absorbs a stored generic duplicate into its specific twin', () => {
+    const generic = existingRelFactory({
+      id: 'g',
+      productName: '',
+      productKey: '',
+      planName: '',
+      planKey: '',
+      status: 'likely',
+    });
+    const specific = existingRelFactory({ id: 's', status: 'likely' });
+    expect(consolidateExisting([generic, specific])).toEqual([{ hostId: 's', dupId: 'g' }]);
+  });
+
+  it('machine duplicates merge INTO user-confirmed docs, never the reverse', () => {
+    const confirmedDoc = existingRelFactory({ id: 'c', status: 'confirmed' });
+    const machine = existingRelFactory({
+      id: 'm',
+      productKey: '',
+      productName: '',
+      planKey: '',
+      planName: '',
+      status: 'likely',
+    });
+    expect(consolidateExisting([machine, confirmedDoc])).toEqual([{ hostId: 'c', dupId: 'm' }]);
+  });
+
+  it('a machine duplicate of a rejected doc disappears into the tombstone', () => {
+    const rejected = existingRelFactory({ id: 'r', status: 'rejected' });
+    const machine = existingRelFactory({
+      id: 'm',
+      productKey: '',
+      productName: '',
+      planKey: '',
+      planName: '',
+      status: 'needs_review',
+    });
+    expect(consolidateExisting([machine, rejected])).toEqual([{ hostId: 'r', dupId: 'm' }]);
+  });
+
+  it('distinct plans are never merged', () => {
+    const individual = existingRelFactory({ id: 'a', status: 'likely' });
+    const teams = existingRelFactory({
+      id: 'b',
+      planName: 'Teams',
+      planKey: 'teams',
+      status: 'likely',
+    });
+    expect(consolidateExisting([individual, teams])).toEqual([]);
+  });
+
+  it('user-decided docs are never absorbed', () => {
+    const confirmedA = existingRelFactory({ id: 'a', status: 'confirmed' });
+    const confirmedB = existingRelFactory({
+      id: 'b',
+      productKey: '',
+      productName: '',
+      planKey: '',
+      planName: '',
+      status: 'confirmed',
+    });
+    expect(consolidateExisting([confirmedA, confirmedB])).toEqual([]);
+  });
+
+  it('a generic doc with two incompatible detailed siblings is left alone', () => {
+    const generic = existingRelFactory({
+      id: 'g',
+      productKey: '',
+      productName: '',
+      planKey: '',
+      planName: '',
+      status: 'likely',
+    });
+    const audible = existingRelFactory({
+      id: 'au',
+      productKey: 'audible',
+      productName: 'Audible',
+      planKey: '',
+      planName: '',
+      status: 'likely',
+    });
+    const kindle = existingRelFactory({
+      id: 'k',
+      productKey: 'kindle unlimited',
+      productName: 'Kindle Unlimited',
+      planKey: '',
+      planName: '',
+      status: 'confirmed',
+    });
+    expect(consolidateExisting([generic, audible, kindle])).toEqual([]);
+  });
+
+  it('cross-slot stored docs (product-only vs plan-only) never merge', () => {
+    const kindle = existingRelFactory({
+      id: 'k',
+      productKey: 'kindle unlimited',
+      productName: 'Kindle Unlimited',
+      planKey: '',
+      planName: '',
+      status: 'likely',
+    });
+    const audible = existingRelFactory({
+      id: 'a',
+      productKey: '',
+      productName: '',
+      planKey: 'audible premium plus',
+      planName: 'Audible Premium Plus',
+      status: 'likely',
+    });
+    expect(consolidateExisting([kindle, audible])).toEqual([]);
+  });
+
+  it('legacy product-repeats-org docs fold into their clean twin', () => {
+    const legacy = existingRelFactory({
+      id: 'legacy',
+      orgKey: 'netflix',
+      orgName: 'Netflix',
+      productKey: 'netflix',
+      productName: 'Netflix',
+      planKey: 'premium',
+      planName: 'Premium',
+      status: 'likely',
+      evidence: [],
+    });
+    const clean = existingRelFactory({
+      id: 'clean',
+      orgKey: 'netflix',
+      orgName: 'Netflix',
+      productKey: '',
+      productName: '',
+      planKey: 'premium',
+      planName: 'Premium',
+      status: 'likely',
+      evidence: [
+        { gmailMessageId: 'a', snippetHash: 'h', extractedAt: 1 },
+        { gmailMessageId: 'b', snippetHash: 'h', extractedAt: 1 },
+      ],
+    });
+    expect(consolidateExisting([legacy, clean])).toEqual([{ hostId: 'clean', dupId: 'legacy' }]);
   });
 });

@@ -67,6 +67,35 @@ export function unionEvidence(
   return [...byId.values()];
 }
 
+/**
+ * How long an AI curation 'current' vouch is trusted before the deterministic
+ * staleness heuristics take over again. The backend re-curates on a shorter
+ * cadence, so a genuinely current subscription keeps a fresh vouch; a dead
+ * one quietly loses it.
+ */
+export const CURATION_TRUST_MS = 30 * 24 * 3_600_000;
+
+/** Evidence kinds that indicate money is actually moving. */
+const BILLING_KINDS = new Set(['receipt', 'renewal_notice', 'price_change']);
+
+/**
+ * Did any billing email (receipt/renewal/price change) arrive within the
+ * window? Used to veto AI "ended" verdicts — a model's judgment never beats a
+ * receipt from three weeks ago.
+ */
+export function hasRecentBillingActivity(
+  evidence: RelationshipEvidence[],
+  now: number,
+  windowMs: number,
+): boolean {
+  return evidence.some(
+    (e) =>
+      typeof e.messageDate === 'number' &&
+      now - e.messageDate <= windowMs &&
+      (e.kind ? BILLING_KINDS.has(e.kind) : !isCancellationEvidence(e)),
+  );
+}
+
 export function assessLifecycle(args: {
   evidence: RelationshipEvidence[];
   billingPeriod: BillingPeriod;

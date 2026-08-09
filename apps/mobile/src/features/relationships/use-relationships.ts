@@ -1,5 +1,6 @@
 import {
   assessLifecycle,
+  CURATION_TRUST_MS,
   lifecycleReasonLabel,
   type LifecycleAssessment,
   type RelationshipEvidence,
@@ -22,6 +23,13 @@ import { db } from '@/lib/firebase';
 export type RelationshipStatus =
   'confirmed' | 'likely' | 'needs_review' | 'paused' | 'rejected' | 'ended';
 
+/** Stored verdict from the server's AI curation pass. */
+export interface RelationshipCurationDoc {
+  verdict: 'current' | 'ended' | 'not_subscription' | 'unclear';
+  reason?: string;
+  at: number;
+}
+
 export interface RelationshipDoc {
   id: string;
   orgName: string;
@@ -37,9 +45,36 @@ export interface RelationshipDoc {
   status: RelationshipStatus;
   confidence: number;
   source: 'gmail' | 'manual';
+  curation?: RelationshipCurationDoc;
   evidence?: RelationshipEvidence[];
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * A recent server-side curation "current" vouch. Trusted over the local
+ * staleness heuristic (curation saw the whole list) — but only while fresh,
+ * so a subscription that dies later still ages out.
+ */
+export function hasFreshCurationVouch(rel: RelationshipDoc, nowMs: number): boolean {
+  return rel.curation?.verdict === 'current' && nowMs - rel.curation.at < CURATION_TRUST_MS;
+}
+
+/**
+ * Is this relationship active for display/alerting purposes? The server's
+ * fresh curation verdict outranks the local staleness heuristic; the
+ * deterministic assessment is the fallback.
+ */
+export function isEffectivelyActive(rel: RelationshipDoc, nowMs: number): boolean {
+  if (hasFreshCurationVouch(rel, nowMs)) return true;
+  return (
+    assessLifecycle({
+      evidence: rel.evidence ?? [],
+      billingPeriod: rel.billingPeriod,
+      ...(rel.renewalDate ? { renewalDate: rel.renewalDate } : {}),
+      now: nowMs,
+    }).state === 'active'
+  );
 }
 
 interface RelationshipsState {
@@ -141,14 +176,9 @@ export function watchedCount(relationships: RelationshipDoc[], nowMs: number): n
   return relationships.filter((r) => {
     if (r.status === 'confirmed') return true;
     if (r.status !== 'likely') return false;
-    return (
-      assessLifecycle({
-        evidence: r.evidence ?? [],
-        billingPeriod: r.billingPeriod,
-        ...(r.renewalDate ? { renewalDate: r.renewalDate } : {}),
-        now: nowMs,
-      }).state === 'active'
-    );
+    const verdict = r.curation?.verdict;
+    if (verdict === 'ended' || verdict === 'not_subscription') return false;
+    return isEffectivelyActive(r, nowMs);
   }).length;
 }
 
@@ -171,6 +201,8 @@ export function useLifecycleConvergence(relationships: RelationshipDoc[], nowMs:
       (r) =>
         (r.status === 'likely' || r.status === 'needs_review') &&
         !attempted.current.has(r.id) &&
+        // A fresh curation vouch wins — never fight the server's judgment.
+        !hasFreshCurationVouch(r, nowMs) &&
         assessLifecycle({
           evidence: r.evidence ?? [],
           billingPeriod: r.billingPeriod,
@@ -251,6 +283,10 @@ export function splitCandidatesByLifecycle(
     }
     if (rel.status !== 'likely' && rel.status !== 'needs_review') continue;
 
+    if (hasFreshCurationVouch(rel, nowMs)) {
+      active.push(rel);
+      continue;
+    }
     const assessment = assessLifecycle({
       evidence: rel.evidence ?? [],
       billingPeriod: rel.billingPeriod,

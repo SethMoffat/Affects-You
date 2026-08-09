@@ -2,9 +2,11 @@ import { onMessagePublished } from 'firebase-functions/v2/pubsub';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import type { gmail_v1 } from 'googleapis/build/src/apis/gmail';
 import {
+  assessLifecycle,
   OrganizationSchema,
   ProductSchema,
   RelationshipSchema,
+  unionEvidence,
   type Organization,
   type Product,
   type Relationship,
@@ -34,8 +36,17 @@ import {
   type OAuthConfig,
 } from './gmail-client';
 import {
+  buildCurationItems,
+  curateList,
+  planCurationChanges,
+  MAX_CURATION_ITEMS,
+  type CurationChange,
+} from './curate';
+import {
   buildRegistryIndexes,
+  consolidateExisting,
   decideCandidates,
+  isMachineOwned,
   mergeExtractions,
   type ExtractionWithEvidence,
   type RelationshipCandidate,
@@ -119,6 +130,10 @@ export interface ScanStats {
   created: number;
   updated: number;
   skipped: number;
+  /** Stored duplicate docs folded into their canonical twin. */
+  consolidated: number;
+  /** Curation changes applied (status flips, notes, merges). */
+  curated: number;
 }
 
 /**
@@ -137,6 +152,8 @@ export async function processMessages(
     created: 0,
     updated: 0,
     skipped: 0,
+    consolidated: 0,
+    curated: 0,
   };
 
   // Step 2: metadata prefilter.
@@ -212,13 +229,34 @@ export async function processMessages(
       await createRelationship(uid, decision.candidate);
       stats.created += 1;
     } else if (decision.action === 'update_evidence') {
-      await db
-        .collection(COL.relationships(uid))
-        .doc(decision.existingId)
-        .update({
-          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
-          updatedAt: now(),
+      const ref = db.collection(COL.relationships(uid)).doc(decision.existingId);
+      if (decision.patch) {
+        // Identity sharpening ("Netflix" → "Netflix Premium") applies only
+        // while the doc is still machine-owned — a user approval that landed
+        // after our read freezes its identity.
+        const { patch, candidate } = decision;
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists) return;
+          const status = snap.data()?.status as Relationship['status'] | undefined;
+          tx.update(ref, {
+            ...(candidate.evidence.length > 0
+              ? { evidence: FieldValue.arrayUnion(...candidate.evidence) }
+              : {}),
+            ...(status && isMachineOwned(status) ? patch : {}),
+            updatedAt: now(),
+          });
         });
+      } else {
+        await ref
+          .update({
+            evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+            updatedAt: now(),
+          })
+          .catch((err: { code?: number }) => {
+            if (err.code !== 5) throw err; // 5 = NOT_FOUND (absorbed by a concurrent refine)
+          });
+      }
       stats.updated += 1;
     } else if (decision.action === 'mark_ended') {
       // Un-reviewed candidate whose combined evidence says the subscription
@@ -257,7 +295,154 @@ export async function processMessages(
     }
   }
 
+  // Step 8: refine — consolidate stored duplicates, then one curation call
+  // over the whole list so what the user sees is "what you're subscribed to
+  // right now", not raw extraction output.
+  const refined = await refineRelationships(uid);
+  stats.consolidated = refined.consolidated;
+  stats.curated = refined.curated;
+
   return stats;
+}
+
+/**
+ * Absorb a stored duplicate into its canonical twin: union evidence, keep the
+ * host's identity, delete the duplicate. Transactional — a user decision on
+ * the duplicate that lands after our read aborts the merge. Machine-owned
+ * hosts get their lifecycle re-judged over the combined evidence.
+ */
+async function absorbDuplicate(uid: string, hostId: string, dupId: string): Promise<boolean> {
+  const hostRef = db.collection(COL.relationships(uid)).doc(hostId);
+  const dupRef = db.collection(COL.relationships(uid)).doc(dupId);
+  return db.runTransaction(async (tx) => {
+    const [hostSnap, dupSnap] = await tx.getAll(hostRef, dupRef);
+    if (!hostSnap?.exists || !dupSnap?.exists) return false;
+    const host = RelationshipSchema.safeParse({ ...hostSnap.data(), id: hostId });
+    const dup = RelationshipSchema.safeParse({ ...dupSnap.data(), id: dupId });
+    if (!host.success || !dup.success) return false;
+    if (!isMachineOwned(dup.data.status)) return false; // user claimed it meanwhile
+
+    const evidence = unionEvidence(dup.data.evidence, host.data.evidence);
+    const updates: Record<string, unknown> = { evidence, updatedAt: now() };
+
+    if (isMachineOwned(host.data.status)) {
+      // Fill gaps from the duplicate and re-judge lifecycle over everything.
+      const billingPeriod =
+        host.data.billingPeriod !== 'unknown' ? host.data.billingPeriod : dup.data.billingPeriod;
+      const renewalDate =
+        host.data.renewalDate && dup.data.renewalDate
+          ? host.data.renewalDate > dup.data.renewalDate
+            ? host.data.renewalDate
+            : dup.data.renewalDate
+          : (host.data.renewalDate ?? dup.data.renewalDate);
+      if (host.data.price === undefined && dup.data.price !== undefined) {
+        updates.price = dup.data.price;
+      }
+      if (billingPeriod !== host.data.billingPeriod) updates.billingPeriod = billingPeriod;
+      if (renewalDate && renewalDate !== host.data.renewalDate) updates.renewalDate = renewalDate;
+      updates.confidence = Math.max(host.data.confidence, dup.data.confidence);
+
+      const lifecycle = assessLifecycle({
+        evidence,
+        billingPeriod,
+        ...(renewalDate ? { renewalDate } : {}),
+        now: now(),
+      });
+      if (lifecycle.state === 'ended' && host.data.status !== 'ended') {
+        updates.status = 'ended';
+      } else if (lifecycle.state === 'active' && host.data.status === 'ended') {
+        updates.status = 'needs_review';
+      }
+    }
+
+    tx.update(hostRef, updates);
+    tx.delete(dupRef);
+    return true;
+  });
+}
+
+/** Apply one guarded curation change; returns whether anything was written. */
+async function applyCurationChange(uid: string, change: CurationChange): Promise<boolean> {
+  if (change.kind === 'absorb') {
+    return absorbDuplicate(uid, change.hostId, change.dupId);
+  }
+  const ref = db.collection(COL.relationships(uid)).doc(change.id);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const status = snap.data()?.status as Relationship['status'] | undefined;
+    if (!status || !isMachineOwned(status)) return false; // user decided meanwhile
+    tx.update(ref, {
+      ...(change.kind === 'status' ? { status: change.status } : {}),
+      curation: change.curation,
+      updatedAt: now(),
+    });
+    return true;
+  });
+}
+
+/**
+ * The refinement stage. Deterministic consolidation always runs; the single
+ * Gemini curation call runs only when the list actually changed since the
+ * last curation (fingerprint gate), so daily syncs on a quiet inbox cost
+ * nothing. Model failure is safe: deterministic statuses simply stand.
+ */
+export async function refineRelationships(
+  uid: string,
+): Promise<{ consolidated: number; curated: number }> {
+  let consolidated = 0;
+  let rels = await loadExistingRelationships(uid);
+
+  for (const merge of consolidateExisting(rels)) {
+    if (await absorbDuplicate(uid, merge.hostId, merge.dupId)) consolidated += 1;
+  }
+  if (consolidated > 0) rels = await loadExistingRelationships(uid);
+
+  const items = buildCurationItems(rels);
+  const machineCount = items.filter((i) => !i.userConfirmed).length;
+  if (machineCount === 0) return { consolidated, curated: 0 };
+  const eligible = rels.filter((r) => r.status !== 'rejected').length;
+  if (eligible > MAX_CURATION_ITEMS) {
+    log.info('curation list truncated', { uid, eligible, sent: items.length });
+  }
+
+  // Time-bucketed fingerprint: an unchanged list still re-curates every two
+  // weeks, so a stale 'current' vouch expires (the client trusts it for 30
+  // days) instead of shielding a dead subscription forever.
+  const bucket = Math.floor(now() / (14 * 24 * 3_600_000));
+  const fingerprint = sha256(`${bucket}:${JSON.stringify(items)}`);
+  const userSnap = await db.collection(COL.users).doc(uid).get();
+  if (userSnap.data()?.gmail?.curationFingerprint === fingerprint) {
+    return { consolidated, curated: 0 };
+  }
+
+  const result = await curateList({
+    apiKey: GEMINI_API_KEY.value(),
+    model: GEMINI_EXTRACTION_MODEL.value(),
+    items,
+    todayIso: new Date(now()).toISOString().slice(0, 10),
+  });
+  if (!result) {
+    // No fingerprint write — the next sync retries the curation.
+    log.warn('curation returned no valid result — deterministic statuses stand', { uid });
+    return { consolidated, curated: 0 };
+  }
+
+  let curated = 0;
+  // Status/note changes first, absorbs last: the plan's vetoes were computed
+  // against pre-absorb evidence, and absorbDuplicate re-judges lifecycle
+  // deterministically after each merge — this order keeps both sound.
+  const changes = planCurationChanges(rels, items, result, now()).sort(
+    (a, b) => Number(a.kind === 'absorb') - Number(b.kind === 'absorb'),
+  );
+  for (const change of changes) {
+    if (await applyCurationChange(uid, change)) curated += 1;
+  }
+  await db
+    .collection(COL.users)
+    .doc(uid)
+    .set({ gmail: { curationFingerprint: fingerprint }, updatedAt: now() }, { merge: true });
+  return { consolidated, curated };
 }
 
 async function createRelationship(uid: string, candidate: RelationshipCandidate): Promise<void> {

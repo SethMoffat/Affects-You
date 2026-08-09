@@ -1,5 +1,6 @@
 import {
   assessLifecycle,
+  hasRecentBillingActivity,
   isCancellationEvidence,
   lifecycleReasonLabel,
   unionEvidence,
@@ -155,5 +156,30 @@ describe('unionEvidence', () => {
     const union = unionEvidence(stored, fresh);
     expect(union).toHaveLength(2);
     expect(union.find((e) => e.gmailMessageId === 'a')!.kind).toBe('cancellation');
+  });
+});
+
+describe('hasRecentBillingActivity', () => {
+  const WINDOW = 45 * DAY;
+
+  it('true for a receipt inside the window', () => {
+    expect(hasRecentBillingActivity([ev(20)], NOW, WINDOW)).toBe(true);
+  });
+
+  it('false for receipts outside the window', () => {
+    expect(hasRecentBillingActivity([ev(60)], NOW, WINDOW)).toBe(false);
+  });
+
+  it('a recent cancellation is not billing activity', () => {
+    expect(hasRecentBillingActivity([ev(5, { kind: 'cancellation' })], NOW, WINDOW)).toBe(false);
+  });
+
+  it('legacy kind-less evidence counts unless it reads like a cancellation', () => {
+    const legacy = ev(10);
+    delete (legacy as { kind?: string }).kind;
+    expect(hasRecentBillingActivity([legacy], NOW, WINDOW)).toBe(true);
+    const legacyCancel = ev(10, { subject: 'Your membership has ended' });
+    delete (legacyCancel as { kind?: string }).kind;
+    expect(hasRecentBillingActivity([legacyCancel], NOW, WINDOW)).toBe(false);
   });
 });

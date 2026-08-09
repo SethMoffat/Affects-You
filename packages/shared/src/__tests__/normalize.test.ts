@@ -1,4 +1,10 @@
-import { buildAliasIndex, domainKey, normalizeKey, resolveAlias } from '../normalize';
+import {
+  buildAliasIndex,
+  domainKey,
+  keysCompatible,
+  normalizeKey,
+  resolveAlias,
+} from '../normalize';
 
 describe('normalizeKey', () => {
   it('lowercases and strips punctuation', () => {
@@ -59,5 +65,20 @@ describe('alias resolution', () => {
       { id: 'b', canonicalName: 'B', keys: ['same'] },
     ]);
     expect(resolveAlias(conflicted, 'same')?.id).toBe('a');
+  });
+});
+
+describe('keysCompatible', () => {
+  it('equal, empty, and word-subset keys are compatible', () => {
+    expect(keysCompatible('premium', 'premium')).toBe(true);
+    expect(keysCompatible('', 'premium')).toBe(true);
+    expect(keysCompatible('premium', 'premium individual')).toBe(true);
+    expect(keysCompatible('creative cloud', 'creative cloud all apps')).toBe(true);
+  });
+
+  it('distinct keys are not', () => {
+    expect(keysCompatible('premium', 'basic')).toBe(false);
+    expect(keysCompatible('tier 1', 'tier 12')).toBe(false);
+    expect(keysCompatible('duo', 'family')).toBe(false);
   });
 });

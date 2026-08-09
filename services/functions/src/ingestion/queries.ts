@@ -17,6 +17,10 @@ export const GMAIL_SEARCH_QUERIES: string[] = [
   'subject:("your plan" OR "plan change" OR "price change" OR "price increase") newer_than:1y',
   '("your subscription" OR "manage your subscription" OR "billing statement") newer_than:1y',
   'category:purchases newer_than:1y',
+  // Free tiers and trials confirm by welcome/plan email, not receipt.
+  // LAST on purpose: the metadata-fetch cap slices in query order, and
+  // money-bearing mail must never be crowded out by welcome mail.
+  'subject:("welcome to" OR "subscription confirmed" OR "your membership" OR "your trial") newer_than:1y',
 ];
 
 /** Freemail/personal domains — a paid service never bills from these. */
@@ -49,6 +53,8 @@ const SUBJECT_SIGNALS = [
   /purchase/i,
   /price/i,
   /trial/i,
+  /welcome to/i,
+  /you.?ve joined/i,
 ];
 
 /** Subjects that match search terms but are clearly not consumer billing. */
@@ -87,7 +93,7 @@ const MONEY_RE =
   /(?:[$€£¥]|US\$|CA\$|A\$)\s?\d{1,6}(?:[.,]\d{2})?|\d{1,6}(?:[.,]\d{2})?\s?(?:USD|EUR|GBP|CAD|AUD|JPY)\b/;
 
 const BODY_SIGNALS = [
-  /subscri(?:ption|be[rd]?)/i,
+  /subscri(?:ption|b(?:e[rd]?|ing))/i,
   /renew(?:al|s|ed)?/i,
   /\bplan\b/i,
   /billing|billed/i,
@@ -105,14 +111,30 @@ const CANCELLATION_BODY_RE =
   /(subscription|membership|plan|account).{0,40}(cancel(l)?ed|has (been )?ended|has expired|will (end|expire))|cancel(l)?ation (is )?(confirmed|complete)|sorry to see you go/i;
 
 /**
+ * Free subscriptions never quote an amount either — a clear "your
+ * subscription/membership is active" confirmation counts on its own.
+ */
+const SUBSCRIPTION_CONFIRMATION_RE =
+  /(your|the)\s.{0,24}?(subscription|membership|plan|trial)(\sto\s.{0,30}?)?\s(is|has been|was)\s(now\s)?(active|confirmed|created|started|activated|upgraded|renewed)|welcome to your (new )?(subscription|membership|plan)|thanks for (joining|subscribing)|you.?ve joined|you('|’)?re now subscribed|you are now subscribed/i;
+
+/**
+ * Free things that are NOT service subscriptions — a confirmation that
+ * mentions these never passes without money.
+ */
+const FREE_NOISE_RE = /newsletter|mailing list|loyalty|rewards program|waitlist|email updates/i;
+
+/**
  * Step 3: body filter — requires BOTH a money amount and a subscription
  * signal. A shipping notice mentioning $12.99 fails; a renewal notice passes.
- * Cancellation confirmations pass without a money amount.
+ * Cancellation and subscription confirmations pass without a money amount.
  */
 export function passesBodyFilter(text: string): boolean {
   if (CANCELLATION_BODY_RE.test(text)) return true;
-  if (!MONEY_RE.test(text)) return false;
-  return BODY_SIGNALS.some((re) => re.test(text));
+  const hasSignal = BODY_SIGNALS.some((re) => re.test(text));
+  if (!hasSignal) return false;
+  if (MONEY_RE.test(text)) return true;
+  if (FREE_NOISE_RE.test(text)) return false;
+  return SUBSCRIPTION_CONFIRMATION_RE.test(text);
 }
 
 /** Merge + dedupe message-id lists coming from the different searches. */

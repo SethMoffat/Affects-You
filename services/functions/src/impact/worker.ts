@@ -1,6 +1,7 @@
 import { onMessagePublished } from 'firebase-functions/v2/pubsub';
 import {
   assessLifecycle,
+  CURATION_TRUST_MS,
   ChangeEventSchema,
   ImpactSchema,
   RelationshipSchema,
@@ -162,18 +163,34 @@ export async function processChangeEvent(changeEventId: string): Promise<number>
     // canceled), do not alert — even if the stored status hasn't converged
     // to 'ended' yet. User-confirmed relationships are never gated.
     if (relationship.status === 'likely') {
-      const lifecycle = assessLifecycle({
-        evidence: relationship.evidence,
-        billingPeriod: relationship.billingPeriod,
-        ...(relationship.renewalDate ? { renewalDate: relationship.renewalDate } : {}),
-        now: now(),
-      });
-      if (lifecycle.state === 'ended') {
-        log.info('skipping ended-looking unreviewed relationship', {
+      const verdict = relationship.curation?.verdict;
+      if (verdict === 'ended' || verdict === 'not_subscription') {
+        log.info('skipping curation-flagged unreviewed relationship', {
           relationshipId: relationship.id,
-          reason: lifecycle.reason,
+          verdict,
         });
         continue;
+      }
+      // A FRESH curation vouch makes it alertable; a stale one (or none)
+      // falls back to the deterministic lifecycle heuristic.
+      const freshVouch =
+        verdict === 'current' &&
+        relationship.curation !== undefined &&
+        now() - relationship.curation.at < CURATION_TRUST_MS;
+      if (!freshVouch) {
+        const lifecycle = assessLifecycle({
+          evidence: relationship.evidence,
+          billingPeriod: relationship.billingPeriod,
+          ...(relationship.renewalDate ? { renewalDate: relationship.renewalDate } : {}),
+          now: now(),
+        });
+        if (lifecycle.state === 'ended') {
+          log.info('skipping ended-looking unreviewed relationship', {
+            relationshipId: relationship.id,
+            reason: lifecycle.reason,
+          });
+          continue;
+        }
       }
     }
 

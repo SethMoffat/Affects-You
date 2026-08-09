@@ -13,7 +13,7 @@ export function buildExtractionPrompt(input: {
   date: string;
   body: string;
 }): string {
-  return `You extract paid consumer subscription facts from a single email.
+  return `You extract consumer subscription facts (paid OR free) from a single email.
 
 Return ONLY a JSON object with this exact shape:
 {
@@ -33,10 +33,19 @@ Return ONLY a JSON object with this exact shape:
 }
 
 Rules:
-- Only include ACTUAL paid services/subscriptions this email is evidence of.
+- Only include ACTUAL services/subscriptions this email is evidence of — an
+  ongoing relationship between the recipient and a service.
+- FREE subscriptions, free tiers, and active trials count when the email
+  clearly confirms the relationship (welcome/plan confirmation) — use price
+  null. Marketing invitations to join something are NOT evidence.
+- Newsletters, mailing lists, loyalty/rewards programs, and account signups
+  are NOT subscriptions unless they are paid.
+- One-off product purchases (physical goods, a single app/game/movie) are NOT
+  subscriptions — skip them unless they start an ongoing service.
 - Cancellation/expiry confirmations ("your subscription has been canceled/ended")
   ARE evidence — extract them with emailType "cancellation". They tell us the
   relationship existed and when it ended.
+- "product" repeats the company name? Use an empty string instead.
 - Not a subscription/billing email (marketing, shipping, security, social)? Return {"subscriptions": []}.
 - Never invent prices or dates that are not stated. Omit unknown fields or use null.
 - price is the per-period amount as a number, no currency symbols.

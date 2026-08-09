@@ -7,6 +7,7 @@ export * from './models/change-event';
 export * from './models/impact';
 export * from './models/alert';
 export * from './ai/extraction';
+export * from './ai/curation';
 export * from './normalize';
 export * from './money';
 export * from './lifecycle';

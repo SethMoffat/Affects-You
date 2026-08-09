@@ -11,7 +11,7 @@ import {
 import { COL, db, now } from '../lib/firestore';
 import { log } from '../lib/logger';
 import { getGmailForUser, listMessageIds } from './gmail-client';
-import { processMessages } from './scan';
+import { processMessages, refineRelationships } from './scan';
 import { dedupeMessageIds } from './queries';
 
 /**
@@ -77,6 +77,8 @@ export async function syncUser(uid: string): Promise<{ processed: number }> {
     messageIds = dedupeMessageIds(lists);
   }
 
+  // No new mail still refines: the fingerprint gate makes this free unless
+  // the stored list changed (e.g. this deploy improved consolidation).
   const stats =
     messageIds.length > 0
       ? await processMessages(uid, gmail, messageIds)
@@ -87,6 +89,7 @@ export async function syncUser(uid: string): Promise<{ processed: number }> {
           candidatesFound: 0,
           emailsExamined: 0,
           emailsExtracted: 0,
+          ...(await refineRelationships(uid)),
         };
 
   const profile = await gmail.users.getProfile({ userId: 'me' });

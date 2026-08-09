@@ -1,6 +1,8 @@
 import {
   assessLifecycle,
   buildAliasIndex,
+  keySubsetOf,
+  keysCompatible,
   normalizeKey,
   unionEvidence,
   type AliasEntry,
@@ -16,6 +18,12 @@ import {
  * Turns per-email extractions into relationship candidates, resolves them
  * against the Organization Registry, and diffs against existing relationships
  * so duplicates (including rejected tombstones) never resurface.
+ *
+ * Dedupe philosophy: the same real subscription arrives at many levels of
+ * detail — "Netflix", "Netflix / Premium", "Netflix / Netflix / Premium".
+ * Identity groups that are COMPATIBLE (same org; product/plan equal, empty,
+ * or word-subset of each other) describe one subscription and are folded
+ * together, with the most-supported group as canonical.
  */
 
 export interface ExtractionWithEvidence {
@@ -69,9 +77,126 @@ export function buildRegistryIndexes(
 /** Confidence ≥ this → 'likely'; below → 'needs_review'. */
 export const LIKELY_CONFIDENCE = 0.85;
 
+/** Non-empty identity segments beyond the org — how "specific" a name is. */
+function specificity(productKey: string, planKey: string): number {
+  return (productKey ? 1 : 0) + (planKey ? 1 : 0);
+}
+
+interface Group {
+  orgKey: string;
+  productKey: string;
+  planKey: string;
+  items: ExtractionWithEvidence[];
+}
+
+function groupIsCancellationOnly(g: Group): boolean {
+  return g.items.every((i) => i.extraction.emailType === 'cancellation');
+}
+
+function newestDate(g: Group): number {
+  return g.items.reduce((max, i) => Math.max(max, i.evidence.messageDate ?? 0), 0);
+}
+
+/** Resolve one extraction to normalized identity keys (org alias-resolved). */
+function identityKeys(
+  ex: ExtractedSubscription,
+  registry: RegistryIndexes,
+): { orgKey: string; productKey: string; planKey: string } | undefined {
+  const orgKeyRaw = normalizeKey(ex.organization);
+  if (!orgKeyRaw) return undefined;
+  const resolvedOrg = registry.orgIndex.get(orgKeyRaw);
+  const orgKey = resolvedOrg ? normalizeKey(resolvedOrg.canonicalName) : orgKeyRaw;
+  let productKey = normalizeKey(ex.product);
+  // Canonicalize product aliases so "CC All Apps" and "Creative Cloud" land
+  // in the same identity group.
+  if (resolvedOrg && productKey) {
+    const resolvedProduct = registry.productByOrgAndKey.get(`${resolvedOrg.id}:${productKey}`);
+    if (resolvedProduct) productKey = normalizeKey(resolvedProduct.name);
+  }
+  // "Netflix / Netflix" — a product that just repeats the company adds no
+  // information and splinters identity. Treat it as absent.
+  if (productKey === orgKey) productKey = '';
+  const planKey = normalizeKey(ex.plan);
+  return { orgKey, productKey, planKey };
+}
+
 /**
- * Group extractions by logical identity (org+product+plan) and merge:
- * newest renewal date, most-supported price, max confidence, all evidence.
+ * Directional: group `g` may fold into host `h` only when EVERY identity
+ * slot of `g` is equal to, empty, or a word-subset of the same slot in `h`.
+ * Folding never loses name information, and a slot with content the host
+ * lacks ("kindle unlimited" product vs "audible premium plus" plan) blocks
+ * the fold entirely.
+ */
+function groupFoldsInto(g: Group, h: Group): boolean {
+  return (
+    g.orgKey === h.orgKey &&
+    keySubsetOf(g.productKey, h.productKey) &&
+    keySubsetOf(g.planKey, h.planKey)
+  );
+}
+
+/** Detail order: more identity words = processed (and hosted) first. */
+function detail(g: Group): number {
+  return (
+    specificity(g.productKey, g.planKey) * 100 +
+    g.productKey.split(' ').filter(Boolean).length +
+    g.planKey.split(' ').filter(Boolean).length
+  );
+}
+
+/**
+ * Fold name-variant groups together so one real subscription yields one
+ * candidate. Strictly upward (generic → detailed) and only when the target
+ * is UNAMBIGUOUS: a generic group with two mutually-incompatible detailed
+ * siblings (org receipts vs "Game Pass Ultimate" + "Live Gold") stands
+ * alone rather than guessing — the curation pass can merge it later with
+ * full context, but a wrong deterministic merge could never be unmade.
+ */
+function consolidateGroups(groups: Group[]): Group[] {
+  const remaining = [...groups];
+  let folded = true;
+  while (folded) {
+    folded = false;
+    // Most-detailed first so chains resolve bottom-up ("Premium" folds into
+    // "Premium Duo" before the generic group looks for its single host).
+    const order = [...remaining].sort((a, b) => detail(b) - detail(a));
+    for (const group of order) {
+      if (!remaining.includes(group)) continue; // already folded away
+      const hosts = remaining.filter(
+        (other) =>
+          other !== group &&
+          // Never fold real activity INTO a cancellation-only group.
+          !groupIsCancellationOnly(other) &&
+          groupFoldsInto(group, other),
+      );
+      if (hosts.length === 0) continue;
+      let target: Group | undefined;
+      if (hosts.length === 1) {
+        target = hosts[0];
+      } else {
+        // Several eligible hosts are fine only if they all fold into one of
+        // them anyway (name variants of one subscription). Otherwise the
+        // destination is ambiguous — stand alone.
+        const terminals = hosts.filter((h) =>
+          hosts.every((o) => o === h || groupFoldsInto(o, h)),
+        );
+        target = terminals.sort(
+          (a, b) => b.items.length - a.items.length || newestDate(b) - newestDate(a),
+        )[0];
+      }
+      if (!target) continue;
+      target.items.push(...group.items);
+      remaining.splice(remaining.indexOf(group), 1);
+      folded = true;
+    }
+  }
+  return remaining;
+}
+
+/**
+ * Group extractions by logical identity (org+product+plan), fold compatible
+ * groups, and merge each into one candidate: newest renewal date,
+ * most-supported price, max confidence, deduped evidence.
  */
 export function mergeExtractions(
   items: ExtractionWithEvidence[],
@@ -79,72 +204,54 @@ export function mergeExtractions(
   /** Clock injection — lifecycle staleness is judged against this. */
   nowMs: number,
 ): RelationshipCandidate[] {
-  const groups = new Map<string, ExtractionWithEvidence[]>();
+  const groupsByKey = new Map<string, Group>();
 
   for (const item of items) {
-    const orgKeyRaw = normalizeKey(item.extraction.organization);
-    if (!orgKeyRaw) continue;
-    const resolvedOrg = registry.orgIndex.get(orgKeyRaw);
-    const orgKey = resolvedOrg ? normalizeKey(resolvedOrg.canonicalName) : orgKeyRaw;
-    const productKey = normalizeKey(item.extraction.product);
-    const planKey = normalizeKey(item.extraction.plan);
-    const groupKey = `${orgKey}|${productKey}|${planKey}`;
-    const list = groups.get(groupKey) ?? [];
-    list.push(item);
-    groups.set(groupKey, list);
+    const keys = identityKeys(item.extraction, registry);
+    if (!keys) continue;
+    const groupKey = `${keys.orgKey}|${keys.productKey}|${keys.planKey}`;
+    const group = groupsByKey.get(groupKey) ?? { ...keys, items: [] };
+    group.items.push(item);
+    groupsByKey.set(groupKey, group);
   }
 
-  // Cancellation emails often omit the plan (or product) name, landing in
-  // their own identity group. Fold cancellation-only groups into the most
-  // compatible sibling so they END the real relationship instead of creating
-  // a parallel "ended" twin.
-  const cancellationOnlyKeys = [...groups.entries()]
-    .filter(([, items]) => items.every((i) => i.extraction.emailType === 'cancellation'))
-    .map(([key]) => key);
-
-  for (const key of cancellationOnlyKeys) {
-    const [orgKey = '', productKey = '', planKey = ''] = key.split('|');
-    const compatible = (other: string): boolean => {
-      if (other === key) return false;
-      const [oOrg = '', oProduct = '', oPlan = ''] = other.split('|');
-      if (oOrg !== orgKey) return false;
-      const productOk = oProduct === productKey || oProduct === '' || productKey === '';
-      const planOk = oPlan === planKey || oPlan === '' || planKey === '';
-      return productOk && planOk;
-    };
-    const hosts = [...groups.keys()].filter(
-      (other) => compatible(other) && !cancellationOnlyKeys.includes(other),
-    );
-    if (hosts.length === 0) continue; // no sibling — stands alone as ended
-    const host = hosts.reduce((a, b) => (groups.get(a)!.length >= groups.get(b)!.length ? a : b));
-    groups.get(host)!.push(...groups.get(key)!);
-    groups.delete(key);
-  }
-
+  const groups = consolidateGroups([...groupsByKey.values()]);
   const candidates: RelationshipCandidate[] = [];
 
-  for (const group of groups.values()) {
+  for (const group of groups) {
     // Sort newest-first so display fields prefer the freshest email — but
     // never let a folded-in cancellation (often missing plan/product names)
     // define the candidate's identity or display fields.
-    const sorted = [...group].sort(
+    const sorted = [...group.items].sort(
       (a, b) => (b.evidence.messageDate ?? 0) - (a.evidence.messageDate ?? 0),
     );
-    const newest = sorted.find((i) => i.extraction.emailType !== 'cancellation') ?? sorted[0]!;
+    // Display names come from the freshest item that carries the group's own
+    // identity — folded-in generic receipts must not blank out the plan name.
+    const matchesGroupIdentity = (i: ExtractionWithEvidence): boolean => {
+      const keys = identityKeys(i.extraction, registry);
+      return (
+        keys !== undefined && keys.productKey === group.productKey && keys.planKey === group.planKey
+      );
+    };
+    const newest =
+      sorted.find((i) => i.extraction.emailType !== 'cancellation' && matchesGroupIdentity(i)) ??
+      sorted.find((i) => i.extraction.emailType !== 'cancellation') ??
+      sorted[0]!;
     const ex = newest.extraction;
 
     const resolvedOrg = registry.orgIndex.get(normalizeKey(ex.organization));
     const orgName = resolvedOrg?.canonicalName ?? ex.organization;
-    const orgKey = normalizeKey(orgName);
-    const productKey = normalizeKey(ex.product);
     const resolvedProduct = resolvedOrg
-      ? registry.productByOrgAndKey.get(`${resolvedOrg.id}:${productKey}`)
+      ? registry.productByOrgAndKey.get(`${resolvedOrg.id}:${group.productKey}`)
       : undefined;
+    const productName = group.productKey ? (resolvedProduct?.name ?? ex.product) : '';
+    const planName = group.planKey ? ex.plan : '';
 
-    const prices = sorted
-      .map((i) => i.extraction.price)
-      .filter((p): p is number => typeof p === 'number');
-    const price = prices.length > 0 ? prices[0] : undefined;
+    // Price and currency must come from the SAME email — the freshest one
+    // that quotes an amount — or a EUR price ends up labeled USD.
+    const priced = sorted.find((i) => typeof i.extraction.price === 'number');
+    const price = priced?.extraction.price ?? undefined;
+    const currency = priced?.extraction.currency ?? ex.currency ?? 'USD';
 
     const renewalDates = sorted
       .map((i) => i.extraction.renewalDate)
@@ -152,17 +259,29 @@ export function mergeExtractions(
       .sort();
     const renewalDate = renewalDates.length > 0 ? renewalDates[renewalDates.length - 1] : undefined;
 
+    // Evidence carries the email kind so lifecycle stays derivable later.
+    // Deduped by message id — one email extracting two name variants of the
+    // same subscription must not count as two pieces of evidence.
+    const evidenceById = new Map<string, RelationshipEvidence>();
+    for (const i of sorted) {
+      if (!evidenceById.has(i.evidence.gmailMessageId)) {
+        evidenceById.set(i.evidence.gmailMessageId, {
+          ...i.evidence,
+          kind: i.extraction.emailType,
+        });
+      }
+    }
+    const evidence = [...evidenceById.values()];
+
     const confidence = Math.max(...sorted.map((i) => i.extraction.confidence));
-    // Multiple independent emails supporting the same relationship raise trust.
-    const boosted = Math.min(1, confidence + (sorted.length > 1 ? 0.05 : 0));
+    // Multiple independent EMAILS supporting the same relationship raise
+    // trust — several extractions from one email do not.
+    const boosted = Math.min(1, confidence + (evidence.length > 1 ? 0.05 : 0));
 
     const billingPeriods = sorted
       .map((i) => i.extraction.billingPeriod)
       .filter((b) => b !== 'unknown');
     const billingPeriod = billingPeriods[0] ?? 'unknown';
-
-    // Evidence carries the email kind so lifecycle stays derivable later.
-    const evidence = sorted.map((i) => ({ ...i.evidence, kind: i.extraction.emailType }));
 
     // Lifecycle: a cancellation newer than all activity, or evidence far
     // staler than the billing cadence, means this subscription is over.
@@ -177,13 +296,13 @@ export function mergeExtractions(
       orgId: resolvedOrg?.id,
       productId: resolvedProduct?.id,
       orgName,
-      productName: resolvedProduct?.name ?? ex.product,
-      planName: ex.plan,
-      orgKey,
-      productKey: normalizeKey(resolvedProduct?.name ?? ex.product),
-      planKey: normalizeKey(ex.plan),
+      productName,
+      planName,
+      orgKey: group.orgKey,
+      productKey: group.productKey,
+      planKey: group.planKey,
       ...(price !== undefined ? { price } : {}),
-      currency: ex.currency ?? 'USD',
+      currency,
       billingPeriod,
       ...(renewalDate ? { renewalDate } : {}),
       confidence: boosted,
@@ -200,25 +319,103 @@ export function mergeExtractions(
   return candidates;
 }
 
+/** Fields a fresh, more specific candidate may upgrade on a machine-owned doc. */
+export interface IdentityPatch {
+  productName?: string;
+  planName?: string;
+  productKey?: string;
+  planKey?: string;
+  price?: number;
+  billingPeriod?: ExtractedSubscription['billingPeriod'];
+  renewalDate?: string;
+}
+
 export type CandidateDecision =
   | { action: 'create'; candidate: RelationshipCandidate }
-  | { action: 'update_evidence'; existingId: string; candidate: RelationshipCandidate }
+  | {
+      action: 'update_evidence';
+      existingId: string;
+      candidate: RelationshipCandidate;
+      /** Present when the candidate sharpens a machine-owned doc's identity. */
+      patch?: IdentityPatch;
+    }
   | { action: 'skip'; reason: 'duplicate' | 'rejected_tombstone'; existingId: string }
   /** Existing likely/needs_review candidate now looks ended — quiet demotion. */
   | { action: 'mark_ended'; existingId: string; candidate: RelationshipCandidate }
   /** Existing 'ended' relationship has fresh activity — resurface for review. */
   | { action: 'reactivate'; existingId: string; candidate: RelationshipCandidate };
 
+const MACHINE_STATUSES = new Set(['likely', 'needs_review', 'ended']);
+
+/** Statuses the pipeline may restructure; user-decided ones it may not. */
+export function isMachineOwned(status: Relationship['status']): boolean {
+  return MACHINE_STATUSES.has(status);
+}
+
+/**
+ * Docs written by the pre-consolidation algorithm may carry a product that
+ * just repeats the org ("Netflix / Netflix"); compare them as if it were
+ * empty so they still match and consolidate with their clean siblings.
+ */
+function relProductKey(rel: Relationship): string {
+  return rel.productKey === rel.orgKey ? '' : rel.productKey;
+}
+
+function relCompatibleWith(rel: Relationship, candidate: RelationshipCandidate): boolean {
+  return (
+    rel.orgKey === candidate.orgKey &&
+    keysCompatible(relProductKey(rel), candidate.productKey) &&
+    keysCompatible(rel.planKey, candidate.planKey)
+  );
+}
+
+/** Are two stored docs name-variants of the same subscription (either direction)? */
+function relsMutuallyCompatible(a: Relationship, b: Relationship): boolean {
+  return (
+    a.orgKey === b.orgKey &&
+    keysCompatible(relProductKey(a), relProductKey(b)) &&
+    keysCompatible(a.planKey, b.planKey)
+  );
+}
+
+/** Build the identity-sharpening patch a candidate offers a machine doc. */
+function buildIdentityPatch(
+  match: Relationship,
+  candidate: RelationshipCandidate,
+): IdentityPatch | undefined {
+  if (!isMachineOwned(match.status)) return undefined;
+  const patch: IdentityPatch = {};
+  if (
+    specificity(candidate.productKey, candidate.planKey) >
+    specificity(relProductKey(match), match.planKey)
+  ) {
+    patch.productName = candidate.productName;
+    patch.planName = candidate.planName;
+    patch.productKey = candidate.productKey;
+    patch.planKey = candidate.planKey;
+  }
+  if (candidate.price !== undefined && candidate.price !== match.price) {
+    patch.price = candidate.price;
+  }
+  if (candidate.billingPeriod !== 'unknown' && match.billingPeriod === 'unknown') {
+    patch.billingPeriod = candidate.billingPeriod;
+  }
+  if (candidate.renewalDate && (!match.renewalDate || candidate.renewalDate > match.renewalDate)) {
+    patch.renewalDate = candidate.renewalDate;
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
 /**
  * Diff candidates against the user's existing relationships.
- * - Same identity + existing rejected → skip (tombstone honored).
+ * - Matching is compatibility-based, not exact: a "Netflix / Premium"
+ *   candidate updates a stored generic "Netflix" doc instead of creating a
+ *   double. Exact identity still wins over merely-compatible matches.
+ * - Same identity + existing rejected → skip (tombstone honored; a rejected
+ *   specific variant also tombstones its generic twin).
  * - Lifecycle transitions are judged over the UNION of stored + fresh
- *   evidence, never over one scan batch alone: a partial rescan that missed
- *   the newest receipt must not demote a relationship whose own document
- *   proves current activity — and a falsely-ended relationship must be able
- *   to self-heal even when its fresh receipts are already stored.
- *   User-decided states (confirmed/paused) are never auto-changed.
- * - Same identity otherwise → merge new evidence only.
+ *   evidence, never over one scan batch alone. User-decided states
+ *   (confirmed/paused) are never auto-changed.
  * - New identity → create.
  */
 export function decideCandidates(
@@ -227,30 +424,61 @@ export function decideCandidates(
   /** Clock injection — lifecycle over union evidence is judged against this. */
   nowMs: number,
 ): CandidateDecision[] {
-  const byIdentity = new Map<string, Relationship>();
-  for (const rel of existing) {
-    byIdentity.set(`${rel.orgKey}|${rel.productKey}|${rel.planKey}`, rel);
-  }
+  // A stored doc can host at most one non-exact candidate per scan — two
+  // genuinely different plans must not both rewrite the same generic doc.
+  const claimed = new Set<string>();
 
   return candidates.map((candidate) => {
     const identity = `${candidate.orgKey}|${candidate.productKey}|${candidate.planKey}`;
-    const match = byIdentity.get(identity);
+    const matches = existing.filter((rel) => relCompatibleWith(rel, candidate));
+    const statusRank = (rel: Relationship): number =>
+      rel.status === 'confirmed' || rel.status === 'paused' ? 2 : rel.status === 'rejected' ? 0 : 1;
+    const isExact = (rel: Relationship): boolean =>
+      `${rel.orgKey}|${relProductKey(rel)}|${rel.planKey}` === identity;
+    const eligible = matches.filter((rel) => isExact(rel) || !claimed.has(rel.id));
+
+    // Ambiguity guard: a generic candidate (e.g. an org-level cancellation)
+    // that compatibly matches SEVERAL stored docs which are NOT name-variants
+    // of each other must not pick one and mutate it — it stands alone.
+    const nonExact = eligible.filter((rel) => !isExact(rel));
+    const ambiguous =
+      !eligible.some(isExact) &&
+      nonExact.length > 1 &&
+      nonExact.some((a) => nonExact.some((b) => a !== b && !relsMutuallyCompatible(a, b)));
+    if (ambiguous) return { action: 'create', candidate };
+
+    const match = eligible.sort(
+      (a, b) =>
+        statusRank(b) - statusRank(a) ||
+        Number(isExact(b)) - Number(isExact(a)) ||
+        specificity(relProductKey(b), b.planKey) - specificity(relProductKey(a), a.planKey) ||
+        b.updatedAt - a.updatedAt,
+    )[0];
+
     if (!match) return { action: 'create', candidate };
     if (match.status === 'rejected') {
+      // Tombstones host any number of candidates — never "claimed", or a
+      // second compatible candidate would resurrect the rejected identity.
       return { action: 'skip', reason: 'rejected_tombstone', existingId: match.id };
     }
+    if (!isExact(match)) claimed.add(match.id);
 
     const knownMessageIds = new Set(match.evidence.map((e) => e.gmailMessageId));
     const newEvidence = candidate.evidence.filter((e) => !knownMessageIds.has(e.gmailMessageId));
 
-    // Lifecycle over EVERYTHING we know, not just this batch.
+    // Lifecycle over EVERYTHING we know, not just this batch. The stored
+    // doc's accumulated knowledge wins ties: a partial-rescan candidate built
+    // from old emails must not shadow the doc's cadence or newer renewal
+    // date and trigger a wrongful demotion.
+    const renewalDates = [candidate.renewalDate, match.renewalDate].filter(
+      (d): d is string => typeof d === 'string',
+    );
+    const latestRenewal = renewalDates.sort()[renewalDates.length - 1];
     const combined = assessLifecycle({
       evidence: unionEvidence(match.evidence, candidate.evidence),
       billingPeriod:
-        candidate.billingPeriod !== 'unknown' ? candidate.billingPeriod : match.billingPeriod,
-      ...((candidate.renewalDate ?? match.renewalDate)
-        ? { renewalDate: (candidate.renewalDate ?? match.renewalDate)! }
-        : {}),
+        match.billingPeriod !== 'unknown' ? match.billingPeriod : candidate.billingPeriod,
+      ...(latestRenewal ? { renewalDate: latestRenewal } : {}),
       now: nowMs,
     });
 
@@ -270,13 +498,93 @@ export function decideCandidates(
       };
     }
 
-    if (newEvidence.length === 0) {
+    const patch = buildIdentityPatch(match, candidate);
+    if (newEvidence.length === 0 && !patch) {
       return { action: 'skip', reason: 'duplicate', existingId: match.id };
     }
     return {
       action: 'update_evidence',
       existingId: match.id,
       candidate: { ...candidate, evidence: newEvidence },
+      ...(patch ? { patch } : {}),
     };
   });
+}
+
+/**
+ * One stored duplicate to absorb into a compatible stored host.
+ * Evidence is unioned from the LIVE docs at apply time (transactionally),
+ * so these instructions stay valid even when applied in sequence.
+ */
+export interface ExistingMerge {
+  hostId: string;
+  dupId: string;
+}
+
+/**
+ * Find stored relationships that are duplicates of each other — the same
+ * org with compatible product/plan at different levels of detail — and plan
+ * their consolidation. Only machine-owned docs (likely/needs_review/ended)
+ * are ever absorbed; user-decided docs can only RECEIVE evidence. A machine
+ * duplicate of a rejected doc is absorbed into the tombstone (i.e. it
+ * disappears, honoring the user's "not mine").
+ */
+export function consolidateExisting(existing: Relationship[]): ExistingMerge[] {
+  const merges: ExistingMerge[] = [];
+  const absorbed = new Set<string>();
+
+  // Directional, like group folding: the duplicate's name must carry no
+  // information the host's lacks. A doc whose product just repeats the org
+  // (legacy naming) is compared as if the product were empty, so it can
+  // fold into its clean twin.
+  const foldsInto = (dup: Relationship, host: Relationship): boolean =>
+    dup.orgKey === host.orgKey &&
+    keySubsetOf(relProductKey(dup), relProductKey(host)) &&
+    keySubsetOf(dup.planKey, host.planKey);
+
+  const machineDocs = existing
+    .filter((r) => isMachineOwned(r.status))
+    .sort(
+      (a, b) =>
+        specificity(relProductKey(a), a.planKey) - specificity(relProductKey(b), b.planKey) ||
+        a.evidence.length - b.evidence.length ||
+        a.updatedAt - b.updatedAt,
+    );
+
+  for (const dup of machineDocs) {
+    if (absorbed.has(dup.id)) continue;
+    const hosts = existing.filter(
+      (host) => host.id !== dup.id && !absorbed.has(host.id) && foldsInto(dup, host),
+    );
+    if (hosts.length === 0) continue;
+
+    // Ambiguous destination (two mutually-incompatible more-detailed
+    // siblings) → leave the doc alone; merging into the wrong one deletes
+    // real data. Several hosts are fine only when they're name-variants of
+    // each other anyway.
+    let host: Relationship | undefined;
+    if (hosts.length === 1) {
+      host = hosts[0];
+    } else {
+      const mutuallyVariant = hosts.every((a) =>
+        hosts.every((b) => a === b || relsMutuallyCompatible(a, b)),
+      );
+      if (!mutuallyVariant) continue;
+      const rank = (r: Relationship): number =>
+        r.status === 'confirmed' || r.status === 'paused' ? 2 : isMachineOwned(r.status) ? 1 : 0;
+      host = hosts.sort(
+        (a, b) =>
+          rank(b) - rank(a) ||
+          specificity(relProductKey(b), b.planKey) - specificity(relProductKey(a), a.planKey) ||
+          b.evidence.length - a.evidence.length ||
+          b.updatedAt - a.updatedAt,
+      )[0];
+    }
+    if (!host) continue;
+
+    merges.push({ hostId: host.id, dupId: dup.id });
+    absorbed.add(dup.id);
+  }
+
+  return merges;
 }

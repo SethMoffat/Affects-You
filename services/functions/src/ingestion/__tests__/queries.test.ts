@@ -42,7 +42,6 @@ describe('passesBodyFilter', () => {
       passesBodyFilter('Your GitHub Copilot Pro subscription renews September 18 for $10/month.'),
     ).toBe(true);
     expect(passesBodyFilter('Thanks for the $25 gift card!')).toBe(false);
-    expect(passesBodyFilter('Your subscription is active.')).toBe(false);
   });
 
   it('handles european formats', () => {
@@ -73,5 +72,42 @@ describe('cancellation emails pass the body filter without money (review finding
 
   it('still rejects ordinary no-money noise', () => {
     expect(passesBodyFilter('Thanks for reading our newsletter about subscriptions!')).toBe(false);
+  });
+});
+
+describe('free subscriptions pass the funnel (refined delivery)', () => {
+  it('welcome subjects pass the metadata filter', () => {
+    expect(passesMetadataFilter(meta('no-reply@spotify.com', 'Welcome to Spotify'))).toBe(true);
+    expect(passesMetadataFilter(meta('team@duolingo.com', "You've joined Duolingo"))).toBe(true);
+  });
+
+  it('clear confirmations pass the body filter without a money amount', () => {
+    expect(
+      passesBodyFilter('Welcome! Your Spotify subscription is now active. Manage your plan anytime.'),
+    ).toBe(true);
+    expect(passesBodyFilter('Your membership was activated today. Enjoy!')).toBe(true);
+    expect(passesBodyFilter('Thanks for subscribing — your first issue arrives Friday.')).toBe(true);
+  });
+
+  it('moneyless marketing still fails', () => {
+    expect(passesBodyFilter('Join our premium plan today and save!')).toBe(false);
+    expect(passesBodyFilter('Upgrade your plan for exclusive features.')).toBe(false);
+  });
+
+  it('handles "subscription to X" and "you are now subscribed" phrasings', () => {
+    expect(passesBodyFilter('Your subscription to Vogue is now active.')).toBe(true);
+    expect(passesBodyFilter('You are now subscribed to Peloton digital membership.')).toBe(true);
+  });
+
+  it('newsletters, mailing lists, and loyalty programs never pass without money', () => {
+    expect(
+      passesBodyFilter('Welcome! Your newsletter subscription is now active. See you weekly!'),
+    ).toBe(false);
+    expect(
+      passesBodyFilter('Thanks for joining our rewards program — your membership was activated.'),
+    ).toBe(false);
+    expect(passesBodyFilter("You've joined our mailing list. Manage your subscription.")).toBe(
+      false,
+    );
   });
 });

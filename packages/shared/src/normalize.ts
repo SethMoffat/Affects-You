@@ -35,6 +35,31 @@ export function normalizeKey(input: string): string {
     .join(' ');
 }
 
+/**
+ * Are two normalized keys describing the same thing at different levels of
+ * detail? True when equal, when either is empty (generic vs specific), or
+ * when one's words are a subset of the other's ("premium" ⊆ "premium
+ * individual", but "tier 1" vs "tier 12" stay distinct). Symmetric — use for
+ * MATCHING. For merge direction use keySubsetOf.
+ */
+export function keysCompatible(a: string, b: string): boolean {
+  return keySubsetOf(a, b) || keySubsetOf(b, a);
+}
+
+/**
+ * Directional: does key `a` carry no information beyond key `b`? True when
+ * equal, when `a` is empty, or when every word of `a` appears in `b`.
+ * "xbox" ⊑ "xbox game pass ultimate" but NOT the reverse — merging must only
+ * ever fold the less-detailed name into the more-detailed one, never lose
+ * words.
+ */
+export function keySubsetOf(a: string, b: string): boolean {
+  if (a === b || a === '') return true;
+  if (b === '') return false;
+  const bw = new Set(b.split(' '));
+  return a.split(' ').every((w) => bw.has(w));
+}
+
 /** Extract the registrable domain-ish key from an email address or hostname. */
 export function domainKey(emailOrHost: string): string {
   const host = emailOrHost.includes('@') ? emailOrHost.split('@')[1]! : emailOrHost;

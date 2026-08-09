@@ -12,7 +12,10 @@ import { Screen } from '@/components/ui/screen';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
 import { RelationshipCard, StatusPill } from '@/features/relationships/relationship-card';
-import { useRelationships } from '@/features/relationships/use-relationships';
+import {
+  hasFreshCurationVouch,
+  useRelationships,
+} from '@/features/relationships/use-relationships';
 import { useTheme } from '@/hooks/use-theme';
 
 const PERIODS = [
@@ -127,7 +130,9 @@ export default function RelationshipDetailScreen() {
     now: nowMs,
   });
   const awaitingReview = rel.status === 'likely' || rel.status === 'needs_review';
-  const looksEnded = rel.status === 'ended' || (awaitingReview && lifecycle.state === 'ended');
+  const looksEnded =
+    rel.status === 'ended' ||
+    (awaitingReview && !hasFreshCurationVouch(rel, nowMs) && lifecycle.state === 'ended');
   const pendingApproval = awaitingReview && !looksEnded;
   const endedReason =
     lifecycleReasonLabel(

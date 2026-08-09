@@ -51,6 +51,19 @@ export const RelationshipEvidenceSchema = z.object({
 export type RelationshipEvidence = z.infer<typeof RelationshipEvidenceSchema>;
 
 /**
+ * Result of the AI list-curation pass, stored on the relationship so every
+ * surface (results list, impact gating, convergence) can honor the same
+ * judgment without re-asking the model.
+ */
+export const RelationshipCurationSchema = z.object({
+  verdict: z.enum(['current', 'ended', 'not_subscription', 'unclear']),
+  /** Short human-readable justification from the curation pass. */
+  reason: z.string().optional(),
+  at: Millis,
+});
+export type RelationshipCuration = z.infer<typeof RelationshipCurationSchema>;
+
+/**
  * A Relationship is "this user pays for / uses this service".
  * Stored at users/{uid}/relationships/{id}. Matching against ChangeEvents
  * uses the normalized keys via a collectionGroup query.
@@ -77,6 +90,7 @@ export const RelationshipSchema = z.object({
   status: RelationshipStatus,
   confidence: Confidence,
   source: z.enum(['gmail', 'manual']),
+  curation: RelationshipCurationSchema.optional(),
   evidence: z.array(RelationshipEvidenceSchema).default([]),
   createdAt: Millis,
   updatedAt: Millis,
