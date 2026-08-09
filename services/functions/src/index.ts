@@ -12,3 +12,8 @@
 // Main API
 export { health } from './api/health';
 export { ensureUser } from './api/users';
+
+// Ingestion Worker — Gmail discovery + incremental sync
+export { gmailAuthUrl, gmailOAuthCallback, disconnectGmail } from './ingestion/oauth';
+export { onGmailScan, startGmailScan } from './ingestion/scan';
+export { gmailDailySync, gmailSyncNow } from './ingestion/sync';

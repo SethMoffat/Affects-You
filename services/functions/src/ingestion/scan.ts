@@ -1,0 +1,374 @@
+import { onMessagePublished } from 'firebase-functions/v2/pubsub';
+import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import type { gmail_v1 } from 'googleapis';
+import {
+  OrganizationSchema,
+  ProductSchema,
+  RelationshipSchema,
+  type Organization,
+  type Product,
+  type Relationship,
+  type RelationshipEvidence,
+} from '@affects-you/shared';
+import {
+  GEMINI_API_KEY,
+  GEMINI_EXTRACTION_MODEL,
+  GMAIL_OAUTH_REDIRECT_URI,
+  GOOGLE_OAUTH_CLIENT_ID,
+  GOOGLE_OAUTH_CLIENT_SECRET,
+  REGION,
+  TOKEN_ENCRYPTION_KEY,
+} from '../config';
+import { audit } from '../lib/audit';
+import { COL, db, FieldValue, now } from '../lib/firestore';
+import { deterministicId, sha256 } from '../lib/ids';
+import { claimJob, completeJob, failJob, TOPICS } from '../lib/jobs';
+import { log } from '../lib/logger';
+import { extractEmailText, focusRelevantContent } from './email-content';
+import { extractSubscriptions } from './extract';
+import {
+  getGmailForUser,
+  getMessageFull,
+  getMessageMeta,
+  listMessageIds,
+  type OAuthConfig,
+} from './gmail-client';
+import {
+  buildRegistryIndexes,
+  decideCandidates,
+  mergeExtractions,
+  type ExtractionWithEvidence,
+  type RelationshipCandidate,
+} from './merge';
+import {
+  dedupeMessageIds,
+  GMAIL_SEARCH_QUERIES,
+  passesBodyFilter,
+  passesMetadataFilter,
+} from './queries';
+
+/** Caps that keep a single scan bounded in time and cost. */
+const MAX_IDS_PER_QUERY = 100;
+const MAX_METADATA_FETCHES = 250;
+const MAX_FULL_FETCHES = 120;
+const MAX_GEMINI_EXTRACTIONS = 80;
+const EXTRACTION_CONCURRENCY = 4;
+
+function oauthConfig(): OAuthConfig {
+  return {
+    clientId: GOOGLE_OAUTH_CLIENT_ID.value(),
+    clientSecret: GOOGLE_OAUTH_CLIENT_SECRET.value(),
+    redirectUri: GMAIL_OAUTH_REDIRECT_URI.value(),
+    tokenKey: TOKEN_ENCRYPTION_KEY.value(),
+  };
+}
+
+async function loadRegistry(): Promise<{
+  orgs: Organization[];
+  productsByOrg: Map<string, Product[]>;
+}> {
+  const orgSnap = await db.collection(COL.organizations).where('status', '==', 'active').get();
+  const orgs: Organization[] = [];
+  const productsByOrg = new Map<string, Product[]>();
+  for (const doc of orgSnap.docs) {
+    const parsed = OrganizationSchema.safeParse({ id: doc.id, ...doc.data() });
+    if (!parsed.success) continue;
+    orgs.push(parsed.data);
+    const productSnap = await db.collection(COL.products(doc.id)).get();
+    productsByOrg.set(
+      doc.id,
+      productSnap.docs
+        .map((p) => ProductSchema.safeParse({ id: p.id, orgId: doc.id, ...p.data() }))
+        .filter((r): r is { success: true; data: Product } => r.success)
+        .map((r) => r.data),
+    );
+  }
+  return { orgs, productsByOrg };
+}
+
+async function loadExistingRelationships(uid: string): Promise<Relationship[]> {
+  const snap = await db.collection(COL.relationships(uid)).get();
+  return snap.docs
+    .map((d) => RelationshipSchema.safeParse({ ...d.data(), id: d.id }))
+    .filter((r): r is { success: true; data: Relationship } => r.success)
+    .map((r) => r.data);
+}
+
+/** Simple bounded-concurrency map. */
+async function mapConcurrent<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let index = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (index < items.length) {
+      const i = index++;
+      results[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+export interface ScanStats {
+  candidatesFound: number;
+  emailsExamined: number;
+  emailsExtracted: number;
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+/**
+ * Core scan over a set of message ids (used by both the initial scan and
+ * incremental sync). Deterministic filters run before any model call.
+ */
+export async function processMessages(
+  uid: string,
+  gmail: gmail_v1.Gmail,
+  messageIds: string[],
+): Promise<ScanStats> {
+  const stats: ScanStats = {
+    candidatesFound: messageIds.length,
+    emailsExamined: 0,
+    emailsExtracted: 0,
+    created: 0,
+    updated: 0,
+    skipped: 0,
+  };
+
+  // Step 2: metadata prefilter.
+  const metas = (
+    await mapConcurrent(messageIds.slice(0, MAX_METADATA_FETCHES), 8, (id) =>
+      getMessageMeta(gmail, id),
+    )
+  ).filter((m): m is NonNullable<typeof m> => m !== undefined);
+
+  const passingMeta = metas.filter((m) =>
+    passesMetadataFilter({
+      id: m.id,
+      from: m.from,
+      subject: m.subject,
+      internalDate: m.internalDate,
+    }),
+  );
+  stats.emailsExamined = passingMeta.length;
+
+  // Step 3: full fetch + body filter + focus.
+  const prepared: Array<{
+    meta: (typeof passingMeta)[number];
+    focused: string;
+  }> = [];
+  for (const meta of passingMeta.slice(0, MAX_FULL_FETCHES)) {
+    const full = await getMessageFull(gmail, meta.id);
+    if (!full?.payload) continue;
+    const text = extractEmailText(full.payload as never);
+    if (!passesBodyFilter(text)) continue;
+    prepared.push({ meta, focused: focusRelevantContent(text) });
+    if (prepared.length >= MAX_GEMINI_EXTRACTIONS) break;
+  }
+
+  // Step 4: Gemini extraction, bounded concurrency, schema-validated.
+  const apiKey = GEMINI_API_KEY.value();
+  const model = GEMINI_EXTRACTION_MODEL.value();
+  const extractions: ExtractionWithEvidence[] = [];
+
+  await mapConcurrent(prepared, EXTRACTION_CONCURRENCY, async ({ meta, focused }) => {
+    const senderDomain = (meta.from.match(/<([^>]+)>/)?.[1] ?? meta.from).split('@')[1] ?? '';
+    const result = await extractSubscriptions({
+      apiKey,
+      model,
+      senderDomain,
+      subject: meta.subject,
+      date: new Date(meta.internalDate).toISOString().slice(0, 10),
+      body: focused,
+    });
+    if (!result) return;
+    stats.emailsExtracted += 1;
+    const evidence: RelationshipEvidence = {
+      gmailMessageId: meta.id,
+      snippetHash: sha256(focused),
+      subject: meta.subject,
+      senderDomain,
+      messageDate: meta.internalDate,
+      extractedAt: now(),
+    };
+    for (const extraction of result.subscriptions) {
+      extractions.push({ extraction, evidence });
+    }
+  });
+
+  // Steps 5-7: merge, resolve against registry, diff against existing.
+  const { orgs, productsByOrg } = await loadRegistry();
+  const registry = buildRegistryIndexes(orgs, productsByOrg);
+  const candidates = mergeExtractions(extractions, registry);
+  const existing = await loadExistingRelationships(uid);
+  const decisions = decideCandidates(candidates, existing);
+
+  for (const decision of decisions) {
+    if (decision.action === 'create') {
+      await createRelationship(uid, decision.candidate);
+      stats.created += 1;
+    } else if (decision.action === 'update_evidence') {
+      await db
+        .collection(COL.relationships(uid))
+        .doc(decision.existingId)
+        .update({
+          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+          updatedAt: now(),
+        });
+      stats.updated += 1;
+    } else {
+      stats.skipped += 1;
+    }
+  }
+
+  return stats;
+}
+
+async function createRelationship(uid: string, candidate: RelationshipCandidate): Promise<void> {
+  // Deterministic id: same logical relationship never duplicates on retries.
+  const id = deterministicId('rel', uid, candidate.orgKey, candidate.productKey, candidate.planKey);
+  const t = now();
+  const relationship = RelationshipSchema.parse({
+    id,
+    userId: uid,
+    ...(candidate.orgId ? { orgId: candidate.orgId } : {}),
+    ...(candidate.productId ? { productId: candidate.productId } : {}),
+    orgName: candidate.orgName,
+    productName: candidate.productName,
+    planName: candidate.planName,
+    orgKey: candidate.orgKey,
+    productKey: candidate.productKey,
+    planKey: candidate.planKey,
+    ...(candidate.price !== undefined ? { price: candidate.price } : {}),
+    currency: candidate.currency,
+    billingPeriod: candidate.billingPeriod,
+    ...(candidate.renewalDate ? { renewalDate: candidate.renewalDate } : {}),
+    status: candidate.status,
+    confidence: candidate.confidence,
+    source: 'gmail',
+    evidence: candidate.evidence,
+    createdAt: t,
+    updatedAt: t,
+  });
+  await db
+    .collection(COL.relationships(uid))
+    .doc(id)
+    .create(relationship)
+    .catch((err: { code?: number }) => {
+      if (err.code !== 6) throw err; // 6 = ALREADY_EXISTS (idempotent retry)
+    });
+  await audit('relationship.extracted', {
+    userId: uid,
+    relationshipId: id,
+    org: candidate.orgName,
+  });
+}
+
+/** Ingestion Worker: full-mailbox discovery scan (initial onboarding). */
+export const onGmailScan = onMessagePublished(
+  {
+    topic: TOPICS.gmailScan,
+    region: REGION,
+    secrets: [GEMINI_API_KEY, GOOGLE_OAUTH_CLIENT_SECRET, TOKEN_ENCRYPTION_KEY],
+    timeoutSeconds: 540,
+    memory: '512MiB',
+    retry: false,
+  },
+  async (event) => {
+    const { jobId, uid } = event.data.message.json as { jobId: string; uid: string };
+    if (!jobId || !uid) {
+      log.error('gmail scan message missing jobId/uid');
+      return;
+    }
+    if (!(await claimJob(jobId))) {
+      log.info('gmail scan duplicate delivery — skipped', { jobId });
+      return;
+    }
+
+    try {
+      const gmail = await getGmailForUser(uid, oauthConfig());
+      if (!gmail) {
+        throw new Error('No Gmail connection for user.');
+      }
+
+      await db
+        .collection(COL.users)
+        .doc(uid)
+        .set({ gmail: { scanStatus: 'scanning' }, updatedAt: now() }, { merge: true });
+
+      // Step 1: targeted searches, deduped.
+      const lists = await Promise.all(
+        GMAIL_SEARCH_QUERIES.map((q) => listMessageIds(gmail, q, MAX_IDS_PER_QUERY)),
+      );
+      const messageIds = dedupeMessageIds(lists);
+
+      const stats = await processMessages(uid, gmail, messageIds);
+
+      // Record the history cursor so future syncs are incremental.
+      const profile = await gmail.users.getProfile({ userId: 'me' });
+      await db
+        .collection(COL.users)
+        .doc(uid)
+        .set(
+          {
+            gmail: {
+              scanStatus: 'done',
+              lastScanAt: now(),
+              lastSyncAt: now(),
+              ...(profile.data.historyId ? { historyId: String(profile.data.historyId) } : {}),
+              ...(profile.data.emailAddress ? { emailAddress: profile.data.emailAddress } : {}),
+            },
+            updatedAt: now(),
+          },
+          { merge: true },
+        );
+
+      await audit('gmail.scan.completed', { userId: uid, ...stats });
+      await completeJob(jobId);
+      log.info('gmail scan complete', { uid, ...stats });
+    } catch (err) {
+      await db
+        .collection(COL.users)
+        .doc(uid)
+        .set(
+          {
+            gmail: {
+              scanStatus: 'error',
+              scanError: 'We hit a problem scanning. Try again shortly.',
+            },
+            updatedAt: now(),
+          },
+          { merge: true },
+        );
+      const verdict = await failJob(jobId, err);
+      if (verdict === 'retryable') throw err; // let Pub/Sub redeliver
+    }
+  },
+);
+
+/** Manual (re)scan trigger from the app. */
+export const startGmailScan = onCall({ region: REGION }, async (request) => {
+  const auth = request.auth;
+  if (!auth) throw new HttpsError('unauthenticated', 'Sign in first.');
+
+  const user = await db.collection(COL.users).doc(auth.uid).get();
+  if (user.data()?.gmail?.connected !== true) {
+    throw new HttpsError('failed-precondition', 'Connect Gmail first.');
+  }
+  if (user.data()?.gmail?.scanStatus === 'scanning') {
+    return { started: false, reason: 'already_scanning' };
+  }
+
+  await audit('gmail.scan.started', { userId: auth.uid, actor: auth.uid });
+  const jobId = await enqueueScan(auth.uid);
+  return { started: true, jobId };
+});
+
+async function enqueueScan(uid: string): Promise<string> {
+  const { enqueueJob } = await import('../lib/jobs');
+  return enqueueJob(TOPICS.gmailScan, { uid, mode: 'manual' }, [uid, 'scan', String(now())]);
+}

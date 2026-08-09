@@ -34,3 +34,32 @@ A running log, per phase. Newest entries at the bottom of each section.
 - **Google sign-in**: Firebase popup on web; expo-auth-session id-token flow on native
   (no auth proxy — it was removed in newer Expo SDKs; requires per-platform OAuth client ids).
 - **RNTL v14 API note**: `render()` is async in the SDK 57 testing stack; app tests await it.
+
+## Phase 2 — Gmail + Relationship Discovery
+
+- **Three-stage funnel before any AI call**: Gmail search operators → metadata
+  filter (sender domain + subject signals/vetoes) → body filter (money amount
+  AND subscription phrase required). Only survivors are trimmed
+  (`focusRelevantContent`, ~4KB of relevant lines) and sent to Gemini one email
+  at a time. The mailbox as a whole is never uploaded anywhere.
+- **Bounded scan**: hard caps per stage (100 ids/query, 250 metadata fetches,
+  120 full fetches, 80 Gemini extractions, concurrency 4) keep worst-case cost
+  and latency fixed regardless of inbox size.
+- **Evidence, not emails**: relationships store gmail message ids, snippet
+  hashes, subjects, and sender domains — enough for provenance and dedupe
+  without warehousing mail bodies.
+- **Deterministic relationship ids** (`hash(uid, orgKey, productKey, planKey)`)
+  + Firestore `create()` make scan retries naturally idempotent.
+- **Rejected = tombstone**: a rejected relationship is kept and future scans
+  skip its identity, so "Not mine" decisions are permanent.
+- **Incremental sync via history.list** with the stored `historyId`; expired
+  cursors fall back to a `newer_than:7d` search — never a full rescan. A daily
+  scheduler covers all connected users; Gmail push (users.watch) can be added
+  later without restructuring.
+- **OAuth**: server-built consent URL with HMAC-signed state (uid + return URL,
+  10-min TTL); refresh tokens AES-256-GCM encrypted in `gmailTokens/{uid}`
+  (no client read path in rules); scope is exactly `gmail.readonly`; declining
+  consent round-trips cleanly with no side effects.
+- **Confidence policy**: ≥0.85 → 'likely', below → 'needs_review'; multiple
+  independent emails for the same identity add a +0.05 boost. Only user
+  approval produces 'confirmed'.
