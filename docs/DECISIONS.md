@@ -49,7 +49,7 @@ A running log, per phase. Newest entries at the bottom of each section.
   hashes, subjects, and sender domains — enough for provenance and dedupe
   without warehousing mail bodies.
 - **Deterministic relationship ids** (`hash(uid, orgKey, productKey, planKey)`)
-  + Firestore `create()` make scan retries naturally idempotent.
+  - Firestore `create()` make scan retries naturally idempotent.
 - **Rejected = tombstone**: a rejected relationship is kept and future scans
   skip its identity, so "Not mine" decisions are permanent.
 - **Incremental sync via history.list** with the stored `historyId`; expired
@@ -163,9 +163,9 @@ A running log, per phase. Newest entries at the bottom of each section.
 ## Phase 7 — Reliability, privacy, admin ops
 
 - **Deletion is layered**: `purgeExtractedData` (Gmail-discovered relationships
-  + derived impacts/alerts; manual entries survive) vs `deleteAccount` (revoke
-  Gmail grant, wipe all subcollections, delete auth user). Both are callables —
-  clients can't half-delete; the app double-confirms account deletion.
+  - derived impacts/alerts; manual entries survive) vs `deleteAccount` (revoke
+    Gmail grant, wipe all subcollections, delete auth user). Both are callables —
+    clients can't half-delete; the app double-confirms account deletion.
 - **The queue completes its story**: enqueue (dedup) → claim (transactional) →
   complete/fail (attempts + exponential backoff hint) → `jobRetrier` republishes
   'failed' jobs past their backoff every 30 min → 'dead' at 5 attempts for
@@ -182,3 +182,20 @@ A running log, per phase. Newest entries at the bottom of each section.
   connect/scan, extraction, change events, review decisions, impacts, alerts,
   notifications) writes an append-only, ids-only audit entry; audit failures
   never break the main path.
+
+## Phase 8 — Testing + production polish
+
+- **Scenario tests chain the real pipeline pieces** (extract → hash → diff →
+  faked-Gemini analyze → match → severity) instead of mocking each seam: the
+  Adobe price rise flows to a critical alert; Spotify legal-shuffle yields no
+  event; cosmetic changes provably never invoke the model; Copilot's
+  plan-specific change hits Pro users only; duplicate emails collapse and stay
+  collapsed; four flavors of invalid AI output all fail to undefined; an
+  offline source's recovery stops at the hash gate.
+- **React Compiler purity rules were treated as design feedback**, not lint
+  noise: wall-clock reads moved to lazy state, Animated values out of
+  `useRef().current`, subscription state keyed by uid instead of reset
+  synchronously in effects.
+- **Final counts**: 154 unit/scenario tests + 19 Firestore-rules emulator
+  tests; functions bundle builds (esbuild, 31.8MB); web export renders all 20
+  routes statically.

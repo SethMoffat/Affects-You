@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
+import { SkeletonCard } from '@/components/ui/skeleton';
 import { useGmailActions } from '@/features/gmail/use-gmail';
 import { RelationshipCard } from '@/features/relationships/relationship-card';
 import { useRelationships, type RelationshipDoc } from '@/features/relationships/use-relationships';
@@ -97,7 +98,13 @@ export default function RelationshipsScreen() {
         </Pressable>
       </View>
 
-      {visible === 0 && !loading ? (
+      {loading ? (
+        <View style={styles.list}>
+          <SkeletonCard />
+          <SkeletonCard />
+          <SkeletonCard />
+        </View>
+      ) : visible === 0 && !loading ? (
         <Card style={styles.empty}>
           <Ionicons name="card-outline" size={32} color={theme.textTertiary} />
           <ThemedText type="heading">No services yet</ThemedText>

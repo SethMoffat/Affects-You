@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
+import { SkeletonCard } from '@/components/ui/skeleton';
 import { AlertCard } from '@/features/alerts/alert-card';
 import { useAlerts, useImpacts } from '@/features/alerts/use-alerts';
 import { useAuth } from '@/features/auth/auth-context';
@@ -19,7 +20,7 @@ export default function TodayScreen() {
   const { user } = useAuth();
   const { userDoc } = useUserDoc();
   const { relationships } = useRelationships();
-  const { active, dismiss, snooze } = useAlerts();
+  const { active, dismiss, snooze, loading: alertsLoading } = useAlerts();
   const { impacts, submitFeedback } = useImpacts();
 
   const firstName = user?.displayName?.split(' ')[0];
@@ -36,7 +37,12 @@ export default function TodayScreen() {
         ) : null}
       </View>
 
-      {needsAttention ? (
+      {alertsLoading ? (
+        <View style={styles.alerts}>
+          <SkeletonCard />
+          <SkeletonCard />
+        </View>
+      ) : needsAttention ? (
         <View style={styles.alerts}>
           {active.map((alert) => {
             const impact = impacts.find((i) => i.id === alert.impactId);
