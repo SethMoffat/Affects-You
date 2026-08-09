@@ -9,12 +9,37 @@ import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
+import { useAdminStats } from '@/features/admin/use-admin-data';
 import { registryAdmin, useOrganizations } from '@/features/registry/use-registry';
 import { useTheme } from '@/hooks/use-theme';
+
+function StatTile({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number | string;
+  tone?: 'ok' | 'warn' | 'bad';
+}) {
+  const theme = useTheme();
+  const color = tone === 'bad' ? theme.danger : tone === 'warn' ? theme.warning : theme.text;
+  return (
+    <View style={[styles.tile, { backgroundColor: theme.backgroundElement }]}>
+      <ThemedText type="title" style={{ color }}>
+        {value}
+      </ThemedText>
+      <ThemedText type="caption" themeColor="textTertiary">
+        {label}
+      </ThemedText>
+    </View>
+  );
+}
 
 export default function AdminHome() {
   const theme = useTheme();
   const { organizations, loading } = useOrganizations();
+  const { stats, refresh, loading: statsLoading } = useAdminStats();
   const [newOrgName, setNewOrgName] = useState('');
   const [creating, setCreating] = useState(false);
 
@@ -42,11 +67,58 @@ export default function AdminHome() {
         >
           <Ionicons name="chevron-back" size={24} color={theme.text} />
         </Pressable>
-        <ThemedText type="title">Registry admin</ThemedText>
+        <ThemedText type="title" style={styles.headerTitle}>
+          Admin
+        </ThemedText>
+        <Pressable accessibilityRole="button" accessibilityLabel="Refresh stats" onPress={refresh}>
+          <Ionicons
+            name="refresh"
+            size={20}
+            color={statsLoading ? theme.textTertiary : theme.accent}
+          />
+        </Pressable>
       </View>
-      <ThemedText themeColor="textSecondary">
-        Organizations, products, and the official pages we monitor.
-      </ThemedText>
+
+      {stats ? (
+        <View style={styles.tiles}>
+          <StatTile label="Users" value={stats.users} />
+          <StatTile label="Active sources" value={stats.sources.active} />
+          <StatTile
+            label="Failing sources"
+            value={stats.sources.failing}
+            tone={stats.sources.failing > 0 ? 'bad' : 'ok'}
+          />
+          <StatTile
+            label="Pending review"
+            value={stats.changeEvents.pendingReview}
+            tone={stats.changeEvents.pendingReview > 0 ? 'warn' : 'ok'}
+          />
+          <StatTile label="Confirmed events" value={stats.changeEvents.confirmed} />
+          <StatTile
+            label="Dead jobs"
+            value={stats.jobs.dead}
+            tone={stats.jobs.dead > 0 ? 'bad' : 'ok'}
+          />
+        </View>
+      ) : null}
+
+      <View style={styles.nav}>
+        <Button
+          title="Review change events"
+          variant="secondary"
+          onPress={() => router.push('/admin/events')}
+        />
+        <Button
+          title="Source health"
+          variant="secondary"
+          onPress={() => router.push('/admin/sources')}
+        />
+        <Button
+          title="User feedback"
+          variant="secondary"
+          onPress={() => router.push('/admin/feedback')}
+        />
+      </View>
 
       <Card>
         <ThemedText type="subtitle">Add organization</ThemedText>
@@ -60,6 +132,9 @@ export default function AdminHome() {
       </Card>
 
       <View style={styles.list}>
+        <ThemedText type="caption" themeColor="textTertiary">
+          ORGANIZATIONS
+        </ThemedText>
         {organizations.map((org) => (
           <Pressable
             key={org.id}
@@ -98,6 +173,16 @@ const styles = StyleSheet.create({
     marginTop: Spacing.two,
   },
   backBtn: { marginLeft: -Spacing.one },
+  headerTitle: { flex: 1 },
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  tile: {
+    flexGrow: 1,
+    flexBasis: '30%',
+    borderRadius: 12,
+    padding: Spacing.three,
+    gap: 2,
+  },
+  nav: { gap: Spacing.two },
   list: { gap: Spacing.two },
   orgRow: { flexDirection: 'row', alignItems: 'center' },
   orgText: { flex: 1, gap: 2 },

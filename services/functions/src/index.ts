@@ -12,6 +12,8 @@
 // Main API
 export { health } from './api/health';
 export { ensureUser } from './api/users';
+export { deleteAccount, purgeExtractedData } from './api/account';
+export { reviewChangeEvent, adminStats, adminRecentFeedback, jobRetrier } from './api/admin';
 
 // Ingestion Worker — Gmail discovery + incremental sync
 export { gmailAuthUrl, gmailOAuthCallback, disconnectGmail } from './ingestion/oauth';

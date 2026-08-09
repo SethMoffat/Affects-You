@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { doc, updateDoc } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
 import { useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
 
@@ -16,7 +17,7 @@ import { useGmailActions, useGmailConnect } from '@/features/gmail/use-gmail';
 import { usePushRegistration } from '@/features/notifications/use-push';
 import { useUserDoc } from '@/features/user/use-user-doc';
 import { useTheme } from '@/hooks/use-theme';
-import { db } from '@/lib/firebase';
+import { db, functions } from '@/lib/firebase';
 
 function confirmAction(title: string, message: string, onConfirm: () => void) {
   if (Platform.OS === 'web') {
@@ -40,6 +41,8 @@ export default function SettingsScreen() {
   const { register } = usePushRegistration();
   const [disconnecting, setDisconnecting] = useState(false);
   const [pushDenied, setPushDenied] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const gmail = userDoc?.gmail;
   const connected = gmail?.connected === true;
@@ -76,6 +79,43 @@ export default function SettingsScreen() {
           setDisconnecting(false);
         }
       },
+    );
+  }
+
+  function onPurgeData() {
+    confirmAction(
+      'Delete discovered services?',
+      'Removes every service found through Gmail, along with related alerts and history. Manually added services stay. This cannot be undone.',
+      async () => {
+        setPurging(true);
+        try {
+          await httpsCallable(functions, 'purgeExtractedData')({});
+        } finally {
+          setPurging(false);
+        }
+      },
+    );
+  }
+
+  function onDeleteAccount() {
+    confirmAction(
+      'Delete your account?',
+      'This permanently deletes your account, your services, alerts, and Gmail access. There is no way back.',
+      () =>
+        confirmAction(
+          'Are you completely sure?',
+          'Last check — everything will be gone.',
+          async () => {
+            setDeleting(true);
+            try {
+              await httpsCallable(functions, 'deleteAccount')({});
+              await signOutUser();
+            } catch (err) {
+              console.warn('[settings] account deletion failed', err);
+              setDeleting(false);
+            }
+          },
+        ),
     );
   }
 
@@ -193,6 +233,26 @@ export default function SettingsScreen() {
           />
         </Card>
       ) : null}
+
+      <Card>
+        <ThemedText type="subtitle">Your data</ThemedText>
+        <ThemedText type="small" themeColor="textSecondary">
+          Everything Affects You knows about you can be removed — the services we discovered, or
+          your entire account.
+        </ThemedText>
+        <Button
+          title="Delete discovered services"
+          variant="secondary"
+          onPress={onPurgeData}
+          loading={purging}
+        />
+        <Button
+          title="Delete my account"
+          variant="danger"
+          onPress={onDeleteAccount}
+          loading={deleting}
+        />
+      </Card>
 
       <Button title="Sign out" variant="ghost" onPress={() => signOutUser()} />
     </Screen>

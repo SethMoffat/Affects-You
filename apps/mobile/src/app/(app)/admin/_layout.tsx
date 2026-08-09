@@ -16,6 +16,9 @@ export default function AdminLayout() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="index" />
       <Stack.Screen name="org/[id]" />
+      <Stack.Screen name="events" />
+      <Stack.Screen name="sources" />
+      <Stack.Screen name="feedback" />
     </Stack>
   );
 }

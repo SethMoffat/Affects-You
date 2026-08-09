@@ -159,3 +159,26 @@ A running log, per phase. Newest entries at the bottom of each section.
   routes on tap from both cold start and foreground.
 - **Push registration is explicit** (Settings toggle → permission prompt →
   token into the user doc), not an app-boot ambush.
+
+## Phase 7 — Reliability, privacy, admin ops
+
+- **Deletion is layered**: `purgeExtractedData` (Gmail-discovered relationships
+  + derived impacts/alerts; manual entries survive) vs `deleteAccount` (revoke
+  Gmail grant, wipe all subcollections, delete auth user). Both are callables —
+  clients can't half-delete; the app double-confirms account deletion.
+- **The queue completes its story**: enqueue (dedup) → claim (transactional) →
+  complete/fail (attempts + exponential backoff hint) → `jobRetrier` republishes
+  'failed' jobs past their backoff every 30 min → 'dead' at 5 attempts for
+  admin eyes. At-least-once delivery is safe end-to-end because every consumer
+  claims before working.
+- **Human gate as a callable** (`reviewChangeEvent`): approval flips status AND
+  enqueues impact matching — clients never publish to Pub/Sub.
+- **Admin dashboard reads via count() aggregations** (adminStats) — six counters
+  in one round trip each, no document scans.
+- **Feedback surfacing**: collection-group query ordered by `feedbackAt` (field
+  override index) — only impacts with feedback have the field, so the index IS
+  the filter.
+- **Audit coverage**: every consequential transition (user/account, gmail
+  connect/scan, extraction, change events, review decisions, impacts, alerts,
+  notifications) writes an append-only, ids-only audit entry; audit failures
+  never break the main path.
