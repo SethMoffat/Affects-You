@@ -84,3 +84,31 @@ A running log, per phase. Newest entries at the bottom of each section.
   connected — refreshed data, not a fake spinner.
 - **No native pickers**: ChipSelect (custom chips) keeps forms identical across
   iOS/Android/web and avoids another dependency.
+
+## Phase 4 — Radar monitoring + change detection
+
+- **The cost ladder is explicit in code** (`evaluateSnapshot`): baseline →
+  hash-equal stop → deterministic cosmetic filter → AI. Each rung is pure and
+  unit-tested; Gemini only ever sees a bounded diff excerpt (≤8KB), never a page.
+- **Readable-text extraction is the hash foundation**: strip
+  scripts/styles/nav/footers/forms/consent-and-chrome patterns, scope to
+  `<main>` (or a per-source `contentSelector`), then emit semantic text blocks.
+  Verified hash-stable across markup/attribute/analytics churn on synthetic
+  pages AND against the live github.com/pricing page (701KB HTML → 27KB text,
+  deterministic hash, empty self-diff).
+- **Cosmetic pre-filter is conservative**: only obviously-noise lines
+  (copyright years, "last updated" stamps, version numbers, view counts) can
+  suppress analysis; one real changed line forces the model to judge.
+- **Fetch failure ≠ change**: failures increment a counter with exponential
+  backoff (cap 24h), flip to 'failing' at 5 consecutive errors for admin
+  attention, and never touch content state. `lastHash` only advances on
+  successful analysis, so a Gemini outage retries next cycle instead of
+  losing the change.
+- **Invalid model output creates a `pending_review` ChangeEvent** with the raw
+  diff attached (admin judges), not a user alert and not a silent drop.
+- **Auto-confirm threshold 0.8**: confident material changes flow straight to
+  the Impact queue; below that, admin review gates the pipeline.
+- **Deterministic ChangeEvent ids** (`hash(sourceId, prevSnap, newSnap)`) make
+  redelivered jobs collapse into one event.
+- **Snapshots**: text in Cloud Storage keyed by content hash (free dedupe),
+  metadata in Firestore.

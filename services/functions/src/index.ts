@@ -17,3 +17,6 @@ export { ensureUser } from './api/users';
 export { gmailAuthUrl, gmailOAuthCallback, disconnectGmail } from './ingestion/oauth';
 export { onGmailScan, startGmailScan } from './ingestion/scan';
 export { gmailDailySync, gmailSyncNow } from './ingestion/sync';
+
+// Radar Worker — source monitoring + change detection
+export { radarScheduler, onSourceFetch, scanSourceNow } from './radar/worker';
