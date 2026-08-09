@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { doc, updateDoc } from 'firebase/firestore';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
@@ -10,6 +10,8 @@ import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/features/auth/auth-context';
+import { useGmailActions } from '@/features/gmail/use-gmail';
+import { useUserDoc } from '@/features/user/use-user-doc';
 import { OrgMark, RelationshipCard } from '@/features/relationships/relationship-card';
 import {
   splitCandidatesByLifecycle,
@@ -28,8 +30,23 @@ import { db } from '@/lib/firebase';
 export default function OnboardingResults() {
   const theme = useTheme();
   const { user } = useAuth();
+  const { userDoc } = useUserDoc();
   const { relationships, reject, approve, loading, updateRelationship } = useRelationships();
+  const { syncNow } = useGmailActions();
   const [finishing, setFinishing] = useState(false);
+
+  // One silent sync on arrival: the server's refine pass (consolidation +
+  // curation) runs even with no new mail, so a list scanned before the
+  // latest refinements upgrades itself while the user looks at it. The
+  // fingerprint gate makes repeat visits free.
+  const syncRequested = useRef(false);
+  const gmailConnected = userDoc?.gmail?.connected === true;
+  const scanDone = userDoc?.gmail?.scanStatus === 'done';
+  useEffect(() => {
+    if (!gmailConnected || !scanDone || syncRequested.current) return;
+    syncRequested.current = true;
+    syncNow().catch((err) => console.warn('[results] background refine failed', err));
+  }, [gmailConnected, scanDone, syncNow]);
   // Session-stable clock (purity rules; day-level granularity is plenty).
   const [nowMs] = useState(() => Date.now());
   const [showPast, setShowPast] = useState(false);
