@@ -1,4 +1,4 @@
-import { normalizeKey } from '@affects-you/shared';
+import { assessLifecycle, lifecycleReasonLabel, normalizeKey } from '@affects-you/shared';
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
@@ -53,6 +53,8 @@ export default function RelationshipDetailScreen() {
   const [renewalDate, setRenewalDate] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  // Session-stable clock for lifecycle display (purity rules).
+  const [nowMs] = useState(() => Date.now());
 
   if (!rel) {
     return (
@@ -115,7 +117,22 @@ export default function RelationshipDetailScreen() {
     }
   }
 
-  const pendingApproval = rel.status === 'likely' || rel.status === 'needs_review';
+  // Lifecycle-aware framing: an un-reviewed candidate whose evidence says
+  // the subscription is over gets "looks finished" treatment, not a pitch
+  // to watch it. Explicit 'ended' status gets the same card.
+  const lifecycle = assessLifecycle({
+    evidence: rel.evidence ?? [],
+    billingPeriod: rel.billingPeriod,
+    ...(rel.renewalDate ? { renewalDate: rel.renewalDate } : {}),
+    now: nowMs,
+  });
+  const awaitingReview = rel.status === 'likely' || rel.status === 'needs_review';
+  const looksEnded = rel.status === 'ended' || (awaitingReview && lifecycle.state === 'ended');
+  const pendingApproval = awaitingReview && !looksEnded;
+  const endedReason =
+    lifecycleReasonLabel(
+      lifecycle.state === 'ended' ? lifecycle : { state: 'ended', reason: 'stale_evidence' },
+    ) ?? 'No recent billing activity';
   const evidence = rel.evidence ?? [];
 
   return (
@@ -178,15 +195,26 @@ export default function RelationshipDetailScreen() {
             </Card>
           ) : null}
 
-          <Card>
-            <ThemedText type="subtitle">Manage</ThemedText>
-            <Button title="Edit details" variant="secondary" onPress={startEditing} />
-            {rel.status === 'paused' || rel.status === 'ended' ? (
+          {looksEnded ? (
+            <Card>
+              <ThemedText type="subtitle">This looks finished</ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {endedReason}. We’re not watching it and it won’t generate alerts. If you still use
+                it, bring it back with one tap.
+              </ThemedText>
               <Button
-                title={rel.status === 'ended' ? 'Still using this — watch it' : 'Resume watching'}
+                title="Still using this — watch it"
                 variant="secondary"
                 onPress={() => resume(rel.id)}
               />
+            </Card>
+          ) : null}
+
+          <Card>
+            <ThemedText type="subtitle">Manage</ThemedText>
+            <Button title="Edit details" variant="secondary" onPress={startEditing} />
+            {rel.status === 'paused' ? (
+              <Button title="Resume watching" variant="secondary" onPress={() => resume(rel.id)} />
             ) : rel.status === 'confirmed' ? (
               <Button title="Pause watching" variant="secondary" onPress={() => pause(rel.id)} />
             ) : null}

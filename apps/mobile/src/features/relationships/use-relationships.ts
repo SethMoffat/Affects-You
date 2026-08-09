@@ -12,8 +12,9 @@ import {
   orderBy,
   query,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useAuth } from '@/features/auth/auth-context';
 import { db } from '@/lib/firebase';
@@ -130,9 +131,71 @@ export function useRelationships() {
   };
 }
 
-/** Relationships that are actively monitored. */
-export function watchedCount(relationships: RelationshipDoc[]): number {
-  return relationships.filter((r) => r.status === 'confirmed' || r.status === 'likely').length;
+/**
+ * Relationships that are actively monitored. Lifecycle-aware: a 'likely' doc
+ * whose own evidence says the subscription is over is NOT counted — the
+ * backend's impact gate applies the same rule, so what we display as watched
+ * is exactly what can alert.
+ */
+export function watchedCount(relationships: RelationshipDoc[], nowMs: number): number {
+  return relationships.filter((r) => {
+    if (r.status === 'confirmed') return true;
+    if (r.status !== 'likely') return false;
+    return (
+      assessLifecycle({
+        evidence: r.evidence ?? [],
+        billingPeriod: r.billingPeriod,
+        ...(r.renewalDate ? { renewalDate: r.renewalDate } : {}),
+        now: nowMs,
+      }).state === 'active'
+    );
+  }).length;
+}
+
+/**
+ * Converge display and data: any machine-classified (likely/needs_review)
+ * relationship whose evidence assesses as ended gets its status persisted as
+ * 'ended'. This closes the gap for users who finished onboarding before
+ * lifecycle handling existed — no rescan or user action needed. Each doc is
+ * written at most once per session; the server's scan transactions apply the
+ * same rule, so the two writers agree.
+ */
+export function useLifecycleConvergence(relationships: RelationshipDoc[], nowMs: number): void {
+  const { user } = useAuth();
+  const attempted = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!user) return;
+    const uid = user.uid;
+    const toDemote = relationships.filter(
+      (r) =>
+        (r.status === 'likely' || r.status === 'needs_review') &&
+        !attempted.current.has(r.id) &&
+        assessLifecycle({
+          evidence: r.evidence ?? [],
+          billingPeriod: r.billingPeriod,
+          ...(r.renewalDate ? { renewalDate: r.renewalDate } : {}),
+          now: nowMs,
+        }).state === 'ended',
+    );
+    if (toDemote.length === 0) return;
+    toDemote.forEach((r) => attempted.current.add(r.id));
+
+    queueMicrotask(async () => {
+      try {
+        const batch = writeBatch(db);
+        for (const rel of toDemote) {
+          batch.update(doc(db, 'users', uid, 'relationships', rel.id), {
+            status: 'ended',
+            updatedAt: Date.now(),
+          });
+        }
+        await batch.commit();
+      } catch (err) {
+        console.warn('[relationships] lifecycle convergence failed', err);
+      }
+    });
+  }, [user, relationships, nowMs]);
 }
 
 /** Candidates awaiting a decision during onboarding review. */

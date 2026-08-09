@@ -1,5 +1,6 @@
 import { onMessagePublished } from 'firebase-functions/v2/pubsub';
 import {
+  assessLifecycle,
   ChangeEventSchema,
   ImpactSchema,
   RelationshipSchema,
@@ -156,6 +157,26 @@ export async function processChangeEvent(changeEventId: string): Promise<number>
   let created = 0;
 
   for (const relationship of candidates) {
+    // Lifecycle gate: 'likely' is a machine-assigned status the user never
+    // reviewed. If its own evidence says the subscription is over (stale or
+    // canceled), do not alert — even if the stored status hasn't converged
+    // to 'ended' yet. User-confirmed relationships are never gated.
+    if (relationship.status === 'likely') {
+      const lifecycle = assessLifecycle({
+        evidence: relationship.evidence,
+        billingPeriod: relationship.billingPeriod,
+        ...(relationship.renewalDate ? { renewalDate: relationship.renewalDate } : {}),
+        now: now(),
+      });
+      if (lifecycle.state === 'ended') {
+        log.info('skipping ended-looking unreviewed relationship', {
+          relationshipId: relationship.id,
+          reason: lifecycle.reason,
+        });
+        continue;
+      }
+    }
+
     // Country preference: relationship first, then the user profile.
     let userCountry: string | undefined;
     if (!relationship.country && changeEvent.details.geography.length > 0) {

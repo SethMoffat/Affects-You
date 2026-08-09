@@ -26,8 +26,13 @@ export default function OnboardingResults() {
   // Session-stable clock (purity rules; day-level granularity is plenty).
   const [nowMs] = useState(() => Date.now());
   const [showPast, setShowPast] = useState(false);
+  // Services the user explicitly rescued via "Still active?" — the Finish
+  // batch must never re-demote them, even if the snapshot lags the write.
+  const [rescuedIds, setRescuedIds] = useState<Set<string>>(new Set());
 
-  const { active, ended } = splitCandidatesByLifecycle(relationships, nowMs);
+  const { active, ended: endedAll } = splitCandidatesByLifecycle(relationships, nowMs);
+  // Rescued items leave the "finished" list immediately, snapshot lag or not.
+  const ended = endedAll.filter((e) => !rescuedIds.has(e.relationship.id));
   const confirmed = relationships.filter((r) => r.status === 'confirmed');
 
   async function finish() {
@@ -36,7 +41,10 @@ export default function OnboardingResults() {
     try {
       // Converge: anything still displayed as "looks finished" is persisted as
       // ended so every screen (and future scans) agrees. No taps required.
-      const toPersist = ended.filter((e) => e.relationship.status !== 'ended');
+      // Rescued services are excluded — the user's word beats the heuristic.
+      const toPersist = ended.filter(
+        (e) => e.relationship.status !== 'ended' && !rescuedIds.has(e.relationship.id),
+      );
       if (toPersist.length > 0) {
         const batch = writeBatch(db);
         for (const item of toPersist) {
@@ -166,9 +174,10 @@ export default function OnboardingResults() {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Still using ${rel.orgName}`}
-                      onPress={() =>
-                        updateRelationship(rel.id, { status: 'confirmed', confidence: 1 })
-                      }
+                      onPress={() => {
+                        setRescuedIds((prev) => new Set(prev).add(rel.id));
+                        updateRelationship(rel.id, { status: 'confirmed', confidence: 1 });
+                      }}
                       style={({ pressed }) => [
                         styles.stillActiveBtn,
                         { backgroundColor: theme.backgroundElement, opacity: pressed ? 0.7 : 1 },

@@ -98,10 +98,19 @@ const BODY_SIGNALS = [
 ];
 
 /**
+ * Cancellation confirmations rarely quote an amount, but they're first-class
+ * lifecycle evidence — let them through on strong phrasing alone.
+ */
+const CANCELLATION_BODY_RE =
+  /(subscription|membership|plan|account).{0,40}(cancel(l)?ed|has (been )?ended|has expired|will (end|expire))|cancel(l)?ation (is )?(confirmed|complete)|sorry to see you go/i;
+
+/**
  * Step 3: body filter — requires BOTH a money amount and a subscription
  * signal. A shipping notice mentioning $12.99 fails; a renewal notice passes.
+ * Cancellation confirmations pass without a money amount.
  */
 export function passesBodyFilter(text: string): boolean {
+  if (CANCELLATION_BODY_RE.test(text)) return true;
   if (!MONEY_RE.test(text)) return false;
   return BODY_SIGNALS.some((re) => re.test(text));
 }

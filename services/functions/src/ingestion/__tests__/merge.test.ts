@@ -181,19 +181,19 @@ describe('decideCandidates', () => {
 
   it('creates new relationships for unseen identities', () => {
     const [candidate] = mergeExtractions([item({}, 'x')], registry, TEST_NOW);
-    const decisions = decideCandidates([candidate!], []);
+    const decisions = decideCandidates([candidate!], [], TEST_NOW);
     expect(decisions[0]!.action).toBe('create');
   });
 
   it('skips exact duplicates (same evidence already recorded)', () => {
     const [candidate] = mergeExtractions([item({}, 'a')], registry, TEST_NOW);
-    const decisions = decideCandidates([candidate!], [existingRel({})]);
+    const decisions = decideCandidates([candidate!], [existingRel({})], TEST_NOW);
     expect(decisions[0]).toMatchObject({ action: 'skip', reason: 'duplicate' });
   });
 
   it('adds only new evidence to an existing relationship', () => {
     const [candidate] = mergeExtractions([item({}, 'a'), item({}, 'b')], registry, TEST_NOW);
-    const decisions = decideCandidates([candidate!], [existingRel({})]);
+    const decisions = decideCandidates([candidate!], [existingRel({})], TEST_NOW);
     expect(decisions[0]!.action).toBe('update_evidence');
     if (decisions[0]!.action === 'update_evidence') {
       expect(decisions[0]!.candidate.evidence.map((e) => e.gmailMessageId)).toEqual(['b']);
@@ -202,7 +202,11 @@ describe('decideCandidates', () => {
 
   it('honors rejected tombstones — rescans never resurrect them', () => {
     const [candidate] = mergeExtractions([item({}, 'zzz')], registry, TEST_NOW);
-    const decisions = decideCandidates([candidate!], [existingRel({ status: 'rejected' })]);
+    const decisions = decideCandidates(
+      [candidate!],
+      [existingRel({ status: 'rejected' })],
+      TEST_NOW,
+    );
     expect(decisions[0]).toMatchObject({ action: 'skip', reason: 'rejected_tombstone' });
   });
 });
@@ -254,13 +258,21 @@ describe('lifecycle-aware merging', () => {
       registry,
       NOW,
     );
-    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'likely' })]);
+    const decisions = decideCandidates(
+      [candidate!],
+      [existingRelFactory({ status: 'likely' })],
+      NOW,
+    );
     expect(decisions[0]).toMatchObject({ action: 'mark_ended' });
   });
 
   it('reactivates an ended relationship when fresh receipts arrive', () => {
     const [candidate] = mergeExtractions([item({}, 'fresh', days(3))], registry, NOW);
-    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'ended' })]);
+    const decisions = decideCandidates(
+      [candidate!],
+      [existingRelFactory({ status: 'ended' })],
+      NOW,
+    );
     expect(decisions[0]).toMatchObject({ action: 'reactivate' });
   });
 
@@ -270,7 +282,97 @@ describe('lifecycle-aware merging', () => {
       registry,
       NOW,
     );
-    const decisions = decideCandidates([candidate!], [existingRelFactory({ status: 'confirmed' })]);
+    const decisions = decideCandidates(
+      [candidate!],
+      [existingRelFactory({ status: 'confirmed' })],
+      NOW,
+    );
     expect(decisions[0]!.action).toBe('update_evidence');
+  });
+});
+
+describe('lifecycle regressions (adversarial review findings)', () => {
+  const DAY = 24 * 3_600_000;
+  const NOW = Date.parse('2026-08-09T00:00:00Z');
+  const days = (n: number) => NOW - n * DAY;
+
+  it('fresh STORED evidence protects against a stale partial-rescan batch', () => {
+    // The rescan batch only re-found a 200-day-old receipt (caps/misses),
+    // but the doc itself holds a 5-day-old receipt. Union wins: no demotion.
+    const [candidate] = mergeExtractions([item({}, 'old-receipt', days(200))], registry, NOW);
+    const match = existingRelFactory({
+      status: 'likely',
+      evidence: [
+        {
+          gmailMessageId: 'old-receipt',
+          snippetHash: 'h1',
+          extractedAt: 1,
+          messageDate: days(200),
+        },
+        { gmailMessageId: 'fresh', snippetHash: 'h2', extractedAt: 1, messageDate: days(5) },
+      ],
+    });
+    const decisions = decideCandidates([candidate!], [match], NOW);
+    expect(decisions[0]!.action).not.toBe('mark_ended');
+  });
+
+  it('reactivates a falsely-ended doc even when its fresh receipt is already stored', () => {
+    const [candidate] = mergeExtractions([item({}, 'fresh', days(5))], registry, NOW);
+    const match = existingRelFactory({
+      status: 'ended',
+      evidence: [
+        { gmailMessageId: 'fresh', snippetHash: 'h', extractedAt: 1, messageDate: days(5) },
+      ],
+    });
+    const decisions = decideCandidates([candidate!], [match], NOW);
+    expect(decisions[0]!.action).toBe('reactivate');
+  });
+
+  it('mark_ended carries only NEW evidence — no duplicate arrayUnion entries', () => {
+    const [candidate] = mergeExtractions(
+      [item({ emailType: 'cancellation' }, 'cancel-msg', days(2)), item({}, 'known', days(120))],
+      registry,
+      NOW,
+    );
+    const match = existingRelFactory({
+      status: 'likely',
+      evidence: [
+        { gmailMessageId: 'known', snippetHash: 'h', extractedAt: 1, messageDate: days(120) },
+      ],
+    });
+    const decisions = decideCandidates([candidate!], [match], NOW);
+    expect(decisions[0]!.action).toBe('mark_ended');
+    if (decisions[0]!.action === 'mark_ended') {
+      expect(decisions[0]!.candidate.evidence.map((e) => e.gmailMessageId)).toEqual(['cancel-msg']);
+    }
+  });
+
+  it('plan-less cancellation emails fold into their sibling group', () => {
+    // Receipt group: Adobe|creative cloud|individual. Cancellation email has
+    // no plan — must END that group, not spawn a parallel "ended" twin.
+    const merged = mergeExtractions(
+      [item({}, 'r1', days(40)), item({ plan: '', emailType: 'cancellation' }, 'c1', days(3))],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.planKey).toBe('individual');
+    expect(merged[0]!.status).toBe('ended');
+  });
+
+  it('a lone cancellation with no sibling still stands as its own ended candidate', () => {
+    const merged = mergeExtractions(
+      [
+        item(
+          { organization: 'OldCo', product: '', plan: '', emailType: 'cancellation' },
+          'c1',
+          days(3),
+        ),
+      ],
+      registry,
+      NOW,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.status).toBe('ended');
   });
 });

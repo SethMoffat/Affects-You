@@ -61,3 +61,17 @@ describe('dedupeMessageIds', () => {
     ).toEqual(['a', 'b', 'c', 'd']);
   });
 });
+
+describe('cancellation emails pass the body filter without money (review finding)', () => {
+  it('accepts strong cancellation phrasing with no amount', () => {
+    expect(
+      passesBodyFilter('Your Netflix subscription has been canceled. We are sorry to see you go.'),
+    ).toBe(true);
+    expect(passesBodyFilter('Your membership has ended as requested.')).toBe(true);
+    expect(passesBodyFilter('Cancellation confirmed for your plan.')).toBe(true);
+  });
+
+  it('still rejects ordinary no-money noise', () => {
+    expect(passesBodyFilter('Thanks for reading our newsletter about subscriptions!')).toBe(false);
+  });
+});

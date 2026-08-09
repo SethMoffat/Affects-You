@@ -205,7 +205,7 @@ export async function processMessages(
   const registry = buildRegistryIndexes(orgs, productsByOrg);
   const candidates = mergeExtractions(extractions, registry, now());
   const existing = await loadExistingRelationships(uid);
-  const decisions = decideCandidates(candidates, existing);
+  const decisions = decideCandidates(candidates, existing, now());
 
   for (const decision of decisions) {
     if (decision.action === 'create') {
@@ -221,27 +221,36 @@ export async function processMessages(
         });
       stats.updated += 1;
     } else if (decision.action === 'mark_ended') {
-      // Un-reviewed candidate whose evidence now says the subscription is
-      // over — demote quietly; the user never has to act on it.
-      await db
-        .collection(COL.relationships(uid))
-        .doc(decision.existingId)
-        .update({
+      // Un-reviewed candidate whose combined evidence says the subscription
+      // is over — demote quietly. Transactional so a user approval that
+      // landed after our read is never overwritten.
+      const ref = db.collection(COL.relationships(uid)).doc(decision.existingId);
+      const evidence = decision.candidate.evidence;
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const status = snap.data()?.status as string | undefined;
+        if (status !== 'likely' && status !== 'needs_review') return;
+        tx.update(ref, {
           status: 'ended',
-          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+          ...(evidence.length > 0 ? { evidence: FieldValue.arrayUnion(...evidence) } : {}),
           updatedAt: now(),
         });
+      });
       stats.updated += 1;
     } else if (decision.action === 'reactivate') {
-      // Fresh billing activity on an ended subscription — resurface for review.
-      await db
-        .collection(COL.relationships(uid))
-        .doc(decision.existingId)
-        .update({
+      // Combined evidence shows activity on an 'ended' relationship —
+      // resurface for review (guarded the same way).
+      const ref = db.collection(COL.relationships(uid)).doc(decision.existingId);
+      const evidence = decision.candidate.evidence;
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.data()?.status !== 'ended') return;
+        tx.update(ref, {
           status: 'needs_review',
-          evidence: FieldValue.arrayUnion(...decision.candidate.evidence),
+          ...(evidence.length > 0 ? { evidence: FieldValue.arrayUnion(...evidence) } : {}),
           updatedAt: now(),
         });
+      });
       stats.updated += 1;
     } else {
       stats.skipped += 1;

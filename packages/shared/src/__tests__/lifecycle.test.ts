@@ -1,4 +1,9 @@
-import { assessLifecycle, isCancellationEvidence, lifecycleReasonLabel } from '../lifecycle';
+import {
+  assessLifecycle,
+  isCancellationEvidence,
+  lifecycleReasonLabel,
+  unionEvidence,
+} from '../lifecycle';
 import type { RelationshipEvidence } from '../models/relationship';
 
 const DAY = 24 * 3_600_000;
@@ -121,5 +126,34 @@ describe('lifecycleReasonLabel', () => {
       lifecycleReasonLabel({ state: 'ended', reason: 'stale_evidence', lastSeen: NOW - 200 * DAY }),
     ).toContain('No billing emails since');
     expect(lifecycleReasonLabel({ state: 'active' })).toBeUndefined();
+  });
+});
+
+describe('trial-ended subjects are not cancellations (review finding)', () => {
+  it('never treats trial expiry as a cancellation — paid usually just started', () => {
+    const legacy = { ...ev(2), kind: undefined };
+    expect(isCancellationEvidence({ ...legacy, subject: 'Your free trial has ended' })).toBe(false);
+    expect(
+      isCancellationEvidence({ ...legacy, subject: 'Trial expired — your subscription begins' }),
+    ).toBe(false);
+  });
+
+  it('an explicitly-classified kind always wins over subject text', () => {
+    expect(
+      isCancellationEvidence(ev(1, { kind: 'receipt', subject: 'Subscription canceled' })),
+    ).toBe(false);
+  });
+});
+
+describe('unionEvidence', () => {
+  it('merges by message id with fresh entries winning', () => {
+    const stored = [ev(10, { gmailMessageId: 'a', kind: undefined })];
+    const fresh = [
+      ev(10, { gmailMessageId: 'a', kind: 'cancellation' }),
+      ev(5, { gmailMessageId: 'b' }),
+    ];
+    const union = unionEvidence(stored, fresh);
+    expect(union).toHaveLength(2);
+    expect(union.find((e) => e.gmailMessageId === 'a')!.kind).toBe('cancellation');
   });
 });

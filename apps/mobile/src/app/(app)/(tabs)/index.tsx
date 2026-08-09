@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
@@ -22,9 +23,11 @@ export default function TodayScreen() {
   const { relationships } = useRelationships();
   const { active, dismiss, snooze, loading: alertsLoading } = useAlerts();
   const { impacts, submitFeedback } = useImpacts();
+  // Session-stable clock for lifecycle-aware counting (purity rules).
+  const [nowMs] = useState(() => Date.now());
 
   const firstName = user?.displayName?.split(' ')[0];
-  const watching = watchedCount(relationships);
+  const watching = watchedCount(relationships, nowMs);
   const gmailConnected = userDoc?.gmail?.connected === true;
   const needsAttention = active.length > 0;
 

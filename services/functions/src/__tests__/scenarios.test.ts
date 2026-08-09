@@ -294,7 +294,7 @@ describe('Scenario: duplicate Gmail emails', () => {
     expect(merged).toHaveLength(1);
 
     // First scan creates; identical rescan is skipped entirely.
-    const first = decideCandidates(merged, []);
+    const first = decideCandidates(merged, [], 1_000);
     expect(first[0]!.action).toBe('create');
 
     const existing: Relationship = {
@@ -307,7 +307,7 @@ describe('Scenario: duplicate Gmail emails', () => {
       }),
       evidence: [evidence('m1'), evidence('m2'), evidence('m3')],
     };
-    const second = decideCandidates(merged, [existing]);
+    const second = decideCandidates(merged, [existing], 1_000);
     expect(second[0]).toMatchObject({ action: 'skip', reason: 'duplicate' });
   });
 });

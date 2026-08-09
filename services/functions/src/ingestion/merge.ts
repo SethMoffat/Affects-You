@@ -2,6 +2,7 @@ import {
   assessLifecycle,
   buildAliasIndex,
   normalizeKey,
+  unionEvidence,
   type AliasEntry,
   type ExtractedSubscription,
   type Organization,
@@ -93,14 +94,43 @@ export function mergeExtractions(
     groups.set(groupKey, list);
   }
 
+  // Cancellation emails often omit the plan (or product) name, landing in
+  // their own identity group. Fold cancellation-only groups into the most
+  // compatible sibling so they END the real relationship instead of creating
+  // a parallel "ended" twin.
+  const cancellationOnlyKeys = [...groups.entries()]
+    .filter(([, items]) => items.every((i) => i.extraction.emailType === 'cancellation'))
+    .map(([key]) => key);
+
+  for (const key of cancellationOnlyKeys) {
+    const [orgKey = '', productKey = '', planKey = ''] = key.split('|');
+    const compatible = (other: string): boolean => {
+      if (other === key) return false;
+      const [oOrg = '', oProduct = '', oPlan = ''] = other.split('|');
+      if (oOrg !== orgKey) return false;
+      const productOk = oProduct === productKey || oProduct === '' || productKey === '';
+      const planOk = oPlan === planKey || oPlan === '' || planKey === '';
+      return productOk && planOk;
+    };
+    const hosts = [...groups.keys()].filter(
+      (other) => compatible(other) && !cancellationOnlyKeys.includes(other),
+    );
+    if (hosts.length === 0) continue; // no sibling — stands alone as ended
+    const host = hosts.reduce((a, b) => (groups.get(a)!.length >= groups.get(b)!.length ? a : b));
+    groups.get(host)!.push(...groups.get(key)!);
+    groups.delete(key);
+  }
+
   const candidates: RelationshipCandidate[] = [];
 
   for (const group of groups.values()) {
-    // Sort newest-first so display fields prefer the freshest email.
+    // Sort newest-first so display fields prefer the freshest email — but
+    // never let a folded-in cancellation (often missing plan/product names)
+    // define the candidate's identity or display fields.
     const sorted = [...group].sort(
       (a, b) => (b.evidence.messageDate ?? 0) - (a.evidence.messageDate ?? 0),
     );
-    const newest = sorted[0]!;
+    const newest = sorted.find((i) => i.extraction.emailType !== 'cancellation') ?? sorted[0]!;
     const ex = newest.extraction;
 
     const resolvedOrg = registry.orgIndex.get(normalizeKey(ex.organization));
@@ -182,8 +212,11 @@ export type CandidateDecision =
 /**
  * Diff candidates against the user's existing relationships.
  * - Same identity + existing rejected → skip (tombstone honored).
- * - Lifecycle transitions: un-reviewed candidates that now look ended are
- *   demoted; ended ones with fresh activity come back as needs_review.
+ * - Lifecycle transitions are judged over the UNION of stored + fresh
+ *   evidence, never over one scan batch alone: a partial rescan that missed
+ *   the newest receipt must not demote a relationship whose own document
+ *   proves current activity — and a falsely-ended relationship must be able
+ *   to self-heal even when its fresh receipts are already stored.
  *   User-decided states (confirmed/paused) are never auto-changed.
  * - Same identity otherwise → merge new evidence only.
  * - New identity → create.
@@ -191,6 +224,8 @@ export type CandidateDecision =
 export function decideCandidates(
   candidates: RelationshipCandidate[],
   existing: Relationship[],
+  /** Clock injection — lifecycle over union evidence is judged against this. */
+  nowMs: number,
 ): CandidateDecision[] {
   const byIdentity = new Map<string, Relationship>();
   for (const rel of existing) {
@@ -208,12 +243,26 @@ export function decideCandidates(
     const knownMessageIds = new Set(match.evidence.map((e) => e.gmailMessageId));
     const newEvidence = candidate.evidence.filter((e) => !knownMessageIds.has(e.gmailMessageId));
 
-    // Lifecycle transitions beat plain evidence merging.
+    // Lifecycle over EVERYTHING we know, not just this batch.
+    const combined = assessLifecycle({
+      evidence: unionEvidence(match.evidence, candidate.evidence),
+      billingPeriod:
+        candidate.billingPeriod !== 'unknown' ? candidate.billingPeriod : match.billingPeriod,
+      ...((candidate.renewalDate ?? match.renewalDate)
+        ? { renewalDate: (candidate.renewalDate ?? match.renewalDate)! }
+        : {}),
+      now: nowMs,
+    });
+
     const awaitingReview = match.status === 'likely' || match.status === 'needs_review';
-    if (awaitingReview && candidate.status === 'ended') {
-      return { action: 'mark_ended', existingId: match.id, candidate };
+    if (awaitingReview && combined.state === 'ended') {
+      return {
+        action: 'mark_ended',
+        existingId: match.id,
+        candidate: { ...candidate, evidence: newEvidence },
+      };
     }
-    if (match.status === 'ended' && candidate.status !== 'ended' && newEvidence.length > 0) {
+    if (match.status === 'ended' && combined.state === 'active') {
       return {
         action: 'reactivate',
         existingId: match.id,

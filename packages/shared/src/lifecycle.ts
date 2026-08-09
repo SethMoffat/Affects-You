@@ -45,9 +45,26 @@ const CANCELLATION_SUBJECT_RE =
 /** Does one piece of evidence look like a cancellation confirmation? */
 export function isCancellationEvidence(ev: RelationshipEvidence): boolean {
   if (ev.kind === 'cancellation') return true;
+  if (ev.kind) return false; // extraction already classified it as something else
   // Fallback for evidence stored before `kind` existed: subject heuristic.
-  if (!ev.kind && ev.subject && CANCELLATION_SUBJECT_RE.test(ev.subject)) return true;
-  return false;
+  // "Your trial has ended" usually means the PAID subscription just started —
+  // never treat trial-related subjects as cancellations.
+  if (ev.subject && /trial/i.test(ev.subject)) return false;
+  return Boolean(ev.subject && CANCELLATION_SUBJECT_RE.test(ev.subject));
+}
+
+/**
+ * Merge two evidence sets by gmailMessageId (stored + freshly extracted).
+ * Fresh entries win on conflict — they carry the extracted `kind`.
+ */
+export function unionEvidence(
+  stored: RelationshipEvidence[],
+  fresh: RelationshipEvidence[],
+): RelationshipEvidence[] {
+  const byId = new Map<string, RelationshipEvidence>();
+  for (const ev of stored) byId.set(ev.gmailMessageId, ev);
+  for (const ev of fresh) byId.set(ev.gmailMessageId, ev);
+  return [...byId.values()];
 }
 
 export function assessLifecycle(args: {

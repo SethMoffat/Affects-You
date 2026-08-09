@@ -13,6 +13,7 @@ import { useGmailActions } from '@/features/gmail/use-gmail';
 import { RelationshipCard } from '@/features/relationships/relationship-card';
 import {
   splitCandidatesByLifecycle,
+  useLifecycleConvergence,
   useRelationships,
   type RelationshipDoc,
 } from '@/features/relationships/use-relationships';
@@ -67,7 +68,9 @@ export default function RelationshipsScreen() {
   }, [gmailConnected, syncNow]);
 
   // Lifecycle-aware grouping: candidates that look canceled/lapsed sit under
-  // "Past", never nagging for review.
+  // "Past", never nagging for review. Convergence persists that state so the
+  // backend agrees with what's on screen.
+  useLifecycleConvergence(relationships, nowMs);
   const { active: needsReview, ended } = splitCandidatesByLifecycle(relationships, nowMs);
   const watching = relationships.filter((r) => r.status === 'confirmed');
   const paused = relationships.filter((r) => r.status === 'paused');
