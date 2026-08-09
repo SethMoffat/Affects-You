@@ -89,6 +89,7 @@ export async function syncUser(uid: string): Promise<{ processed: number }> {
           candidatesFound: 0,
           emailsExamined: 0,
           emailsExtracted: 0,
+          alreadyProcessed: 0,
           ...(await refineRelationships(uid)),
         };
 

@@ -51,6 +51,7 @@ import {
   type ExtractionWithEvidence,
   type RelationshipCandidate,
 } from './merge';
+import { mergeProcessedIds } from './processed';
 import {
   dedupeMessageIds,
   GMAIL_SEARCH_QUERIES,
@@ -130,10 +131,32 @@ export interface ScanStats {
   created: number;
   updated: number;
   skipped: number;
+  /** Message ids skipped because a previous scan already extracted them. */
+  alreadyProcessed: number;
   /** Stored duplicate docs folded into their canonical twin. */
   consolidated: number;
   /** Curation changes applied (status flips, notes, merges). */
   curated: number;
+}
+
+const processedLedgerRef = (uid: string) =>
+  db.collection(COL.gmailMeta(uid)).doc('processedMessages');
+
+async function loadProcessedIds(uid: string): Promise<string[]> {
+  const snap = await processedLedgerRef(uid).get();
+  const ids = snap.data()?.ids;
+  return Array.isArray(ids) ? (ids as string[]) : [];
+}
+
+async function recordProcessedIds(uid: string, added: string[]): Promise<void> {
+  if (added.length === 0) return;
+  // Plain read-modify-write: a lost race only forgets a few ids, and the
+  // worst case of forgetting is one redundant re-extraction later.
+  const existing = await loadProcessedIds(uid);
+  await processedLedgerRef(uid).set({
+    ids: mergeProcessedIds(existing, added),
+    updatedAt: now(),
+  });
 }
 
 /**
@@ -152,13 +175,25 @@ export async function processMessages(
     created: 0,
     updated: 0,
     skipped: 0,
+    alreadyProcessed: 0,
     consolidated: 0,
     curated: 0,
   };
 
+  // Step 1.5: skip every message a previous scan already judged with the
+  // model — ids recorded in the ledger plus ids living as evidence on stored
+  // relationships. A rescan of an unchanged inbox costs ~zero AI calls.
+  const existing = await loadExistingRelationships(uid);
+  const known = new Set<string>(await loadProcessedIds(uid));
+  for (const rel of existing) {
+    for (const ev of rel.evidence) known.add(ev.gmailMessageId);
+  }
+  const freshIds = messageIds.filter((id) => !known.has(id));
+  stats.alreadyProcessed = messageIds.length - freshIds.length;
+
   // Step 2: metadata prefilter.
   const metas = (
-    await mapConcurrent(messageIds.slice(0, MAX_METADATA_FETCHES), 8, (id) =>
+    await mapConcurrent(freshIds.slice(0, MAX_METADATA_FETCHES), 8, (id) =>
       getMessageMeta(gmail, id),
     )
   ).filter((m): m is NonNullable<typeof m> => m !== undefined);
@@ -191,6 +226,9 @@ export async function processMessages(
   const apiKey = GEMINI_API_KEY.value();
   const model = GEMINI_EXTRACTION_MODEL.value();
   const extractions: ExtractionWithEvidence[] = [];
+  // Ids whose extraction RETURNED (even "no subscriptions") — recorded in the
+  // ledger so they're never paid for again. Transport failures stay retryable.
+  const judgedIds: string[] = [];
 
   await mapConcurrent(prepared, EXTRACTION_CONCURRENCY, async ({ meta, focused }) => {
     const senderDomain = (meta.from.match(/<([^>]+)>/)?.[1] ?? meta.from).split('@')[1] ?? '';
@@ -203,6 +241,7 @@ export async function processMessages(
       body: focused,
     });
     if (!result) return;
+    judgedIds.push(meta.id);
     stats.emailsExtracted += 1;
     const evidence: RelationshipEvidence = {
       gmailMessageId: meta.id,
@@ -217,11 +256,13 @@ export async function processMessages(
     }
   });
 
-  // Steps 5-7: merge, resolve against registry, diff against existing.
+  await recordProcessedIds(uid, judgedIds);
+
+  // Steps 5-7: merge, resolve against registry, diff against existing
+  // (loaded in step 1.5 — nothing has written relationships since).
   const { orgs, productsByOrg } = await loadRegistry();
   const registry = buildRegistryIndexes(orgs, productsByOrg);
   const candidates = mergeExtractions(extractions, registry, now());
-  const existing = await loadExistingRelationships(uid);
   const decisions = decideCandidates(candidates, existing, now());
 
   for (const decision of decisions) {
