@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { doc, updateDoc } from 'firebase/firestore';
 import { useState } from 'react';
 import { Alert, Platform, StyleSheet, View } from 'react-native';
 
@@ -7,12 +8,15 @@ import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
+import { ToggleRow } from '@/components/ui/toggle-row';
 import { Spacing } from '@/constants/theme';
 import { useAdminClaim } from '@/features/admin/use-admin';
 import { useAuth } from '@/features/auth/auth-context';
 import { useGmailActions, useGmailConnect } from '@/features/gmail/use-gmail';
+import { usePushRegistration } from '@/features/notifications/use-push';
 import { useUserDoc } from '@/features/user/use-user-doc';
 import { useTheme } from '@/hooks/use-theme';
+import { db } from '@/lib/firebase';
 
 function confirmAction(title: string, message: string, onConfirm: () => void) {
   if (Platform.OS === 'web') {
@@ -33,10 +37,32 @@ export default function SettingsScreen() {
   const gmailConnect = useGmailConnect();
   const gmailActions = useGmailActions();
   const { isAdmin } = useAdminClaim();
+  const { register } = usePushRegistration();
   const [disconnecting, setDisconnecting] = useState(false);
+  const [pushDenied, setPushDenied] = useState(false);
 
   const gmail = userDoc?.gmail;
   const connected = gmail?.connected === true;
+  const notifications = userDoc?.notifications ?? {
+    push: true,
+    email: true,
+    minSeverity: 'material',
+  };
+
+  async function setNotificationPref(key: 'push' | 'email', value: boolean) {
+    if (!user) return;
+    if (key === 'push' && value && Platform.OS !== 'web') {
+      const result = await register();
+      if (result === 'denied') {
+        setPushDenied(true);
+        return;
+      }
+    }
+    await updateDoc(doc(db, 'users', user.uid), {
+      [`notifications.${key}`]: value,
+      updatedAt: Date.now(),
+    });
+  }
 
   function onDisconnect() {
     confirmAction(
@@ -118,6 +144,31 @@ export default function SettingsScreen() {
             />
           </>
         )}
+      </Card>
+
+      <Card>
+        <ThemedText type="subtitle">Notifications</ThemedText>
+        <ThemedText type="small" themeColor="textSecondary">
+          We only notify you when something materially affects what you pay or your rights — never
+          for every website edit.
+        </ThemedText>
+        <ToggleRow
+          label="Push notifications"
+          description={Platform.OS === 'web' ? 'Available in the mobile app' : undefined}
+          value={notifications.push}
+          disabled={Platform.OS === 'web'}
+          onChange={(v) => setNotificationPref('push', v)}
+        />
+        {pushDenied ? (
+          <ThemedText type="caption" themeColor="danger">
+            Notifications are blocked for Affects You in your device settings.
+          </ThemedText>
+        ) : null}
+        <ToggleRow
+          label="Email alerts"
+          value={notifications.email}
+          onChange={(v) => setNotificationPref('email', v)}
+        />
       </Card>
 
       <Card>

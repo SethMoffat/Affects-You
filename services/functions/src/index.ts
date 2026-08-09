@@ -23,3 +23,6 @@ export { radarScheduler, onSourceFetch, scanSourceNow } from './radar/worker';
 
 // Impact Engine — ChangeEvent × Relationships → Impacts
 export { onImpactMatch } from './impact/worker';
+
+// Notifications — Impact → Alert → push/email
+export { onAlertNotify } from './notify/worker';

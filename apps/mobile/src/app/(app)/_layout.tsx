@@ -1,6 +1,7 @@
 import { Redirect, Stack, useSegments } from 'expo-router';
 
 import { useAuth } from '@/features/auth/auth-context';
+import { useNotificationDeepLinks } from '@/features/notifications/use-push';
 import { useUserDoc } from '@/features/user/use-user-doc';
 
 /** Everything inside (app) requires an authenticated session. */
@@ -8,6 +9,9 @@ export default function AppLayout() {
   const { user, initializing } = useAuth();
   const { userDoc } = useUserDoc();
   const segments = useSegments() as string[];
+
+  // Tapping a push notification routes to its alert.
+  useNotificationDeepLinks();
 
   if (initializing) return null;
   if (!user) {

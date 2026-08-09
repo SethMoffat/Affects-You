@@ -136,3 +136,26 @@ A running log, per phase. Newest entries at the bottom of each section.
   per-period and annual delta ("increases about $10/month ($120/year)").
 - **Idempotency**: deterministic impact ids + `create()`, and a per-event
   `impactsProcessedAt` guard so redelivered jobs never double-fan-out.
+
+## Phase 6 — Alerts + main UX
+
+- **Severity policy is pure code** (`severityFor`): critical only when cost
+  rises AND renewal lands within ~30 days of the effective date; material for
+  money/rights changes; info for everything else. Info never pushes by default.
+- **Three notification bars must ALL clear before push/email**: impact
+  confidence ≥ 0.6, severity ≥ the user's own minSeverity (default material),
+  and the channel enabled. In-app alerts always exist regardless.
+- **One alert per (user, changeEvent, relationship) forever** via dedupeKey →
+  deterministic doc id; notification channel failures mark the channel
+  'failed' but never fail or duplicate the alert.
+- **Alert detail separates fact from inference**: a "Confirmed from official
+  source" card (summary, before/after states, effective date, conditions,
+  detected date, link to the company's own page) vs. an "Affects You's
+  interpretation" card (why it applies, consequence, delta, confidence,
+  deterministic-vs-AI provenance).
+- **Feedback loops close**: any negative feedback dismisses the impact AND the
+  alert; feedback values land on the impact doc for the Phase 7 admin view.
+- **Push deep links**: notification payload carries `/alert/{id}`; the app
+  routes on tap from both cold start and foreground.
+- **Push registration is explicit** (Settings toggle → permission prompt →
+  token into the user doc), not an app-boot ambush.

@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
+import { AlertCard } from '@/features/alerts/alert-card';
+import { useAlerts, useImpacts } from '@/features/alerts/use-alerts';
 import { useAuth } from '@/features/auth/auth-context';
 import { useRelationships, watchedCount } from '@/features/relationships/use-relationships';
 import { useUserDoc } from '@/features/user/use-user-doc';
@@ -17,10 +19,13 @@ export default function TodayScreen() {
   const { user } = useAuth();
   const { userDoc } = useUserDoc();
   const { relationships } = useRelationships();
+  const { active, dismiss, snooze } = useAlerts();
+  const { impacts, submitFeedback } = useImpacts();
 
   const firstName = user?.displayName?.split(' ')[0];
   const watching = watchedCount(relationships);
   const gmailConnected = userDoc?.gmail?.connected === true;
+  const needsAttention = active.length > 0;
 
   return (
     <Screen withTabBar>
@@ -31,17 +36,43 @@ export default function TodayScreen() {
         ) : null}
       </View>
 
-      <Card style={styles.calmCard}>
-        <View style={[styles.calmIcon, { backgroundColor: theme.positiveSoft }]}>
-          <Ionicons name="checkmark-circle" size={28} color={theme.positive} />
+      {needsAttention ? (
+        <View style={styles.alerts}>
+          {active.map((alert) => {
+            const impact = impacts.find((i) => i.id === alert.impactId);
+            return (
+              <AlertCard
+                key={alert.id}
+                alert={alert}
+                {...(impact ? { impact } : {})}
+                onDismiss={() => {
+                  dismiss(alert.id);
+                  if (impact) submitFeedback(impact.id, 'not_relevant');
+                }}
+                onSnooze={() => snooze(alert.id)}
+              />
+            );
+          })}
         </View>
-        <ThemedText type="heading">Everything looks good</ThemedText>
-        <ThemedText themeColor="textSecondary" style={styles.centerText}>
-          {watching > 0
-            ? `Watching ${watching} service${watching === 1 ? '' : 's'}.\nNothing needs your attention.`
-            : 'Nothing needs your attention.'}
+      ) : (
+        <Card style={styles.calmCard}>
+          <View style={[styles.calmIcon, { backgroundColor: theme.positiveSoft }]}>
+            <Ionicons name="checkmark-circle" size={28} color={theme.positive} />
+          </View>
+          <ThemedText type="heading">Everything looks good</ThemedText>
+          <ThemedText themeColor="textSecondary" style={styles.centerText}>
+            {watching > 0
+              ? `Watching ${watching} service${watching === 1 ? '' : 's'}.\nNothing needs your attention.`
+              : 'Nothing needs your attention.'}
+          </ThemedText>
+        </Card>
+      )}
+
+      {needsAttention && watching > 0 ? (
+        <ThemedText type="caption" themeColor="textTertiary" style={styles.centerText}>
+          Watching {watching} service{watching === 1 ? '' : 's'} — everything else looks good.
         </ThemedText>
-      </Card>
+      ) : null}
 
       {!gmailConnected && watching === 0 ? (
         <Card>
@@ -62,6 +93,7 @@ export default function TodayScreen() {
 
 const styles = StyleSheet.create({
   header: { gap: Spacing.one, marginTop: Spacing.two },
+  alerts: { gap: Spacing.two },
   calmCard: {
     alignItems: 'center',
     paddingVertical: Spacing.five,
