@@ -64,3 +64,4 @@ No credentials are committed, ever. See [docs/SETUP.md](docs/SETUP.md) for the f
 - [docs/SETUP.md](docs/SETUP.md) — project setup from zero to running beta
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system design and data flow
 - [docs/DECISIONS.md](docs/DECISIONS.md) — major implementation decisions per phase
+# Affects-You
