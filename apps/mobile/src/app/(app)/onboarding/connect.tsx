@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { doc, updateDoc } from 'firebase/firestore';
 import { router } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
@@ -8,10 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Screen } from '@/components/ui/screen';
 import { Spacing } from '@/constants/theme';
-import { useAuth } from '@/features/auth/auth-context';
 import { useGmailConnect } from '@/features/gmail/use-gmail';
 import { useTheme } from '@/hooks/use-theme';
-import { db } from '@/lib/firebase';
 
 const PROMISES = [
   {
@@ -19,44 +16,33 @@ const PROMISES = [
     text: 'Read-only. We can never send, delete, or change anything.',
   },
   {
-    icon: 'receipt-outline' as const,
-    text: 'We look for receipts and billing emails — targeted searches, not your whole inbox.',
+    icon: 'mail-open-outline' as const,
+    text: 'We only look at sender and subject details to spot services — never the contents of your messages.',
   },
   {
     icon: 'document-lock-outline' as const,
-    text: 'We keep structured facts like “Spotify Premium, $11.99/month” — not your emails.',
+    text: 'Nothing from your inbox is stored — just the list of services we matched.',
   },
   {
     icon: 'exit-outline' as const,
-    text: 'Disconnect anytime in Settings. Your data goes with it.',
+    text: 'Disconnect anytime in Settings.',
   },
 ];
 
 export default function OnboardingConnect() {
   const theme = useTheme();
   const { connect, connecting, error } = useGmailConnect();
-  const { user } = useAuth();
-
-  async function skip() {
-    if (user) {
-      await updateDoc(doc(db, 'users', user.uid), {
-        onboardingComplete: true,
-        updatedAt: Date.now(),
-      });
-    }
-    router.replace('/');
-  }
 
   return (
     <Screen>
       <View style={styles.header}>
         <ThemedText type="caption" themeColor="accent">
-          STEP 1 OF 2
+          GMAIL SCAN
         </ThemedText>
-        <ThemedText type="title">Connect Gmail</ThemedText>
+        <ThemedText type="title">Find your services automatically</ThemedText>
         <ThemedText themeColor="textSecondary">
-          Your inbox already knows what you pay for. Connecting Gmail lets us find your
-          subscriptions in minutes — no typing, no guessing.
+          The services you use already email you. Connect Gmail and we’ll spot them in about a
+          minute — no typing, no guessing.
         </ThemedText>
       </View>
 
@@ -79,9 +65,13 @@ export default function OnboardingConnect() {
 
       <View style={styles.actions}>
         <Button title="Connect Gmail" onPress={connect} loading={connecting} />
-        <Button title="Skip for now" variant="ghost" onPress={skip} />
+        <Button
+          title="Skip — pick manually"
+          variant="ghost"
+          onPress={() => router.push('/onboarding/pick')}
+        />
         <ThemedText type="caption" themeColor="textTertiary" style={styles.footnote}>
-          You can add services manually instead — Gmail just makes it effortless.
+          Picking your services yourself takes under a minute too.
         </ThemedText>
       </View>
     </Screen>

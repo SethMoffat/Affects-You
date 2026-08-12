@@ -1,25 +1,16 @@
+import type { User } from '@affects-you/shared';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 
 import { useAuth } from '@/features/auth/auth-context';
 import { db } from '@/lib/firebase';
 
-export interface UserDoc {
-  uid: string;
-  email: string;
-  displayName?: string;
-  country?: string;
-  onboardingComplete: boolean;
-  notifications?: { push: boolean; email: boolean; minSeverity: string };
-  gmail?: {
-    connected: boolean;
-    scanStatus: 'never' | 'scanning' | 'done' | 'error';
-    lastScanAt?: number;
-    scanError?: string;
-    emailAddress?: string;
-  };
-  pushTokens?: string[];
-}
+/**
+ * Shape of `users/{uid}` as the app reads it — the shared `User` schema:
+ * notifications {push, email}, gmail.detected (ranked DetectedService[]),
+ * watchedServiceIds (denormalized mirror of users/{uid}/watches), pushTokens.
+ */
+export type UserDoc = User;
 
 interface UserDocState {
   uid?: string;

@@ -17,8 +17,8 @@ export async function sendPush(args: {
   tokens: string[];
   title: string;
   body: string;
-  /** Deep-link payload: the app routes to this alert on tap. */
-  alertId: string;
+  /** Deep-link payload: the app routes to this change on tap. */
+  changeId: string;
 }): Promise<'sent' | 'failed' | 'skipped'> {
   const valid = args.tokens.filter((t) => Expo.isExpoPushToken(t));
   if (valid.length === 0) return 'skipped';
@@ -28,7 +28,7 @@ export async function sendPush(args: {
     title: args.title,
     body: args.body,
     sound: 'default',
-    data: { url: `/alert/${args.alertId}` },
+    data: { url: `/change/${args.changeId}` },
   }));
 
   try {

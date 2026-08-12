@@ -3,11 +3,11 @@ rules_version = '2';
 // Affects You — Firestore security rules.
 // Principles:
 //  - Users can only ever read/write their own data.
-//  - Pipeline outputs (impacts, alerts, change events, snapshots) are written
-//    exclusively by backend workers via the Admin SDK; clients get read +
-//    narrowly-scoped updates (feedback, read/dismiss state).
+//  - Pipeline outputs (policy changes, deliveries, watches) are written
+//    exclusively by backend workers/callables via the Admin SDK; clients get
+//    read access plus narrowly-scoped updates (read state, preferences).
 //  - OAuth tokens live in a collection no client can touch.
-//  - Registry data is world-readable to signed-in users, admin-writable.
+//  - The services catalog is world-readable to signed-in users, seed-managed.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -33,36 +33,33 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isOwner(uid)
         && request.resource.data.uid == uid
+        // The backend emails this address — it must be the authenticated
+        // account's own, never an arbitrary third party's.
+        && request.resource.data.email == request.auth.token.email
         // Server-managed fields cannot be forged at creation.
-        && !('gmail' in request.resource.data.keys() && request.resource.data.gmail.connected == true);
+        && !('gmail' in request.resource.data.keys() && request.resource.data.gmail.connected == true)
+        && !('watchedServiceIds' in request.resource.data.keys()
+             && request.resource.data.watchedServiceIds.size() > 0);
       allow update: if isOwner(uid)
         && request.resource.data.uid == uid
-        // Gmail connection state is set by backend only (OAuth flow).
+        // Gmail connection state and the watch list are backend-only
+        // (OAuth flow / setWatchedServices callable).
         && onlyChanges(['displayName', 'photoUrl', 'country', 'timezone',
                         'notifications', 'pushTokens', 'onboardingComplete', 'updatedAt']);
       allow delete: if false; // account deletion runs through the backend
 
-      match /relationships/{rid} {
+      // Watched services: written only by the setWatchedServices callable so
+      // the free-tier limit cannot be bypassed.
+      match /watches/{serviceId} {
         allow read: if isOwner(uid) || isAdmin();
-        allow create: if isOwner(uid)
-          && request.resource.data.userId == uid
-          && request.resource.data.source == 'manual';
-        allow update: if isOwner(uid) && request.resource.data.userId == uid;
-        allow delete: if isOwner(uid);
+        allow write: if false;
       }
 
-      match /impacts/{iid} {
+      // Notification delivery records: backend-created; the client may only
+      // flip read state.
+      match /deliveries/{changeId} {
         allow read: if isOwner(uid) || isAdmin();
-        // Users may only submit feedback / resolve — never fabricate impacts.
-        allow update: if isOwner(uid)
-          && onlyChanges(['status', 'feedback', 'feedbackNote', 'feedbackAt', 'updatedAt']);
-        allow create, delete: if false;
-      }
-
-      match /alerts/{aid} {
-        allow read: if isOwner(uid) || isAdmin();
-        allow update: if isOwner(uid)
-          && onlyChanges(['read', 'status', 'snoozeUntil', 'updatedAt']);
+        allow update: if isOwner(uid) && onlyChanges(['read', 'updatedAt']);
         allow create, delete: if false;
       }
     }
@@ -72,32 +69,24 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Organization Registry — readable by any signed-in user, admin-managed.
-    match /organizations/{orgId} {
+    // Supported-services catalog — readable by any signed-in user; written by
+    // the seed script / backend (Admin SDK) only.
+    match /services/{serviceId} {
       allow read: if signedIn();
-      allow write: if isAdmin();
+      allow write: if false;
 
-      match /products/{productId} {
-        allow read: if signedIn();
-        allow write: if isAdmin();
-      }
-    }
-
-    match /sources/{sourceId} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
-
-      // Raw snapshot metadata is operational, not user-facing.
-      match /snapshots/{snapshotId} {
+      // Tracked-policy cursors are operational, not user-facing.
+      match /policies/{policyId} {
         allow read: if isAdmin();
-        allow write: if false; // radar worker only (Admin SDK)
+        allow write: if false; // policy worker only (Admin SDK)
       }
     }
 
-    match /changeEvents/{eventId} {
+    // Detected policy changes — readable by any signed-in user (the app
+    // queries by its watched serviceIds); written by the policy worker only.
+    match /policyChanges/{changeId} {
       allow read: if signedIn();
-      allow update: if isAdmin() && onlyChanges(['status', 'updatedAt']);
-      allow create, delete: if isAdmin();
+      allow write: if false;
     }
 
     // Pipeline job bookkeeping + audit trail: backend/admin only.

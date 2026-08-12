@@ -19,20 +19,27 @@ export const APP_PUBLIC_URL = defineString('APP_PUBLIC_URL', {
 export const ALERT_EMAIL_FROM = defineString('ALERT_EMAIL_FROM', {
   default: 'Affects You <alerts@example.com>',
 });
-export const GEMINI_EXTRACTION_MODEL = defineString('GEMINI_EXTRACTION_MODEL', {
+/** Model used to judge and summarize policy diffs. */
+export const GEMINI_POLICY_MODEL = defineString('GEMINI_POLICY_MODEL', {
   default: 'gemini-3.6-flash',
 });
-export const GEMINI_RADAR_MODEL = defineString('GEMINI_RADAR_MODEL', {
-  default: 'gemini-3.6-flash',
-});
+
+/**
+ * Open Terms Archive integration. The collection's API endpoint is resolved
+ * at runtime from opentermsarchive.org/collections.json (OTA collections run
+ * on servers that move); OTA_API_BASE_URL pins it explicitly when set —
+ * used by tests and available as an operational escape hatch.
+ */
+export const OTA_COLLECTION_ID = defineString('OTA_COLLECTION_ID', { default: 'contrib' });
+export const OTA_API_BASE_URL = defineString('OTA_API_BASE_URL', { default: '' });
 
 export const REGION = 'us-central1';
 
-/** ChangeEvents at or above this confidence auto-confirm; below goes to admin review. */
-export const CHANGE_EVENT_AUTO_CONFIRM_CONFIDENCE = 0.8;
+/** Tracked policies with this many consecutive provider failures flip to 'failing'. */
+export const POLICY_FAILING_THRESHOLD = 5;
 
-/** Impacts below this confidence are created but never notified until reviewed. */
-export const IMPACT_NOTIFY_MIN_CONFIDENCE = 0.6;
+/** How many policy-check jobs one scheduler tick may enqueue. */
+export const POLICY_CHECK_BATCH_LIMIT = 300;
 
-/** Sources with this many consecutive failures flip to 'failing' (admin attention). */
-export const SOURCE_FAILING_THRESHOLD = 5;
+/** Hours between provider checks per policy (OTA crawls twice daily). */
+export const POLICY_CHECK_INTERVAL_HOURS = 12;

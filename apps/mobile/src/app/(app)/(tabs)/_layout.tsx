@@ -3,6 +3,8 @@ import { Tabs } from 'expo-router';
 import { useColorScheme, type ColorValue } from 'react-native';
 
 import { Colors } from '@/constants/theme';
+import { isChangeUnread, useChanges, useDeliveries } from '@/features/watching/use-changes';
+import { useWatches } from '@/features/watching/use-watches';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -16,6 +18,13 @@ function tabIcon(focused: IconName, unfocused: IconName) {
 export default function TabsLayout() {
   const scheme = useColorScheme();
   const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+
+  // Unread badge on the Changes tab: published changes for watched services
+  // whose delivery hasn't been marked read.
+  const { watchedServiceIds } = useWatches();
+  const { changes } = useChanges(watchedServiceIds);
+  const { deliveries } = useDeliveries();
+  const unread = changes.filter((change) => isChangeUnread(deliveries, change.id)).length;
 
   return (
     <Tabs
@@ -32,15 +41,21 @@ export default function TabsLayout() {
     >
       <Tabs.Screen
         name="index"
-        options={{ title: 'Today', tabBarIcon: tabIcon('today', 'today-outline') }}
+        options={{ title: 'Home', tabBarIcon: tabIcon('eye', 'eye-outline') }}
       />
       <Tabs.Screen
-        name="relationships"
-        options={{ title: 'Services', tabBarIcon: tabIcon('card', 'card-outline') }}
-      />
-      <Tabs.Screen
-        name="history"
-        options={{ title: 'History', tabBarIcon: tabIcon('time', 'time-outline') }}
+        name="changes"
+        options={{
+          title: 'Changes',
+          tabBarIcon: tabIcon('notifications', 'notifications-outline'),
+          tabBarBadge: unread > 0 ? (unread > 9 ? '9+' : unread) : undefined,
+          tabBarBadgeStyle: {
+            backgroundColor: colors.accent,
+            color: colors.onAccent,
+            fontSize: 11,
+            fontWeight: '700',
+          },
+        }}
       />
       <Tabs.Screen
         name="settings"

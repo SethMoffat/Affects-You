@@ -42,7 +42,7 @@ export function Skeleton({
   );
 }
 
-/** Card-shaped skeleton matching RelationshipCard/AlertCard layouts. */
+/** Card-shaped skeleton matching ServiceCard/ChangeRow layouts. */
 export function SkeletonCard() {
   const theme = useTheme();
   return (

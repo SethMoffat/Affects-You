@@ -35,7 +35,7 @@ export function usePushRegistration() {
 
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync('default', {
-        name: 'Alerts',
+        name: 'Policy changes',
         importance: Notifications.AndroidImportance.DEFAULT,
       });
     }
@@ -56,7 +56,43 @@ export function usePushRegistration() {
   return { register };
 }
 
-/** Route pushes: tapping a notification deep-links to its alert. */
+/**
+ * One-time catch-up registration: push is ON by default in prefs, but a
+ * device token only exists after an explicit permission grant. When the user
+ * finishes onboarding with push still enabled and no token registered, ask
+ * once. If they decline the OS prompt, we never nag again this session, and
+ * Settings remains the explicit re-entry point.
+ */
+export function usePushCatchUpRegistration(args: {
+  onboardingComplete: boolean;
+  pushEnabled: boolean;
+  hasToken: boolean;
+}): void {
+  const { register } = usePushRegistration();
+  const attempted = useRef(false);
+
+  const shouldAttempt =
+    args.onboardingComplete && args.pushEnabled && !args.hasToken && Platform.OS !== 'web';
+
+  useEffect(() => {
+    if (!shouldAttempt || attempted.current) return;
+    attempted.current = true;
+    register().catch(() => undefined);
+  }, [shouldAttempt, register]);
+}
+
+/**
+ * Extract the in-app route from a push payload. The backend sends
+ * `data.url = '/change/{changeId}'`; only rooted paths are routed, and any
+ * legacy '/alert/{id}' links from old payloads map onto '/change/{id}'.
+ */
+function notificationRoute(data: Record<string, unknown> | null | undefined): string | undefined {
+  const url = data?.url;
+  if (typeof url !== 'string' || !url.startsWith('/')) return undefined;
+  return url.startsWith('/alert/') ? url.replace('/alert/', '/change/') : url;
+}
+
+/** Route pushes: tapping a notification deep-links to its policy change. */
 export function useNotificationDeepLinks() {
   const responseListener = useRef<Notifications.EventSubscription | null>(null);
 
@@ -65,15 +101,15 @@ export function useNotificationDeepLinks() {
 
     // Cold start: app opened from a notification.
     Notifications.getLastNotificationResponseAsync().then((response) => {
-      const url = response?.notification.request.content.data?.url;
-      if (typeof url === 'string') {
+      const url = notificationRoute(response?.notification.request.content.data);
+      if (url) {
         setTimeout(() => router.push(url as never), 400);
       }
     });
 
     responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {
-      const url = response.notification.request.content.data?.url;
-      if (typeof url === 'string') router.push(url as never);
+      const url = notificationRoute(response.notification.request.content.data);
+      if (url) router.push(url as never);
     });
 
     return () => {

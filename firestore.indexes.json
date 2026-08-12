@@ -1,59 +1,28 @@
 {
   "indexes": [
     {
-      "collectionGroup": "relationships",
+      "collectionGroup": "policies",
       "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "orgKey", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "relationships",
-      "queryScope": "COLLECTION_GROUP",
-      "fields": [
-        { "fieldPath": "orgId", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "sources",
-      "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "nextFetchAt", "order": "ASCENDING" }
+        { "fieldPath": "nextCheckAt", "order": "ASCENDING" }
       ]
     },
     {
-      "collectionGroup": "changeEvents",
+      "collectionGroup": "policyChanges",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "serviceId", "order": "ASCENDING" },
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "detectedAt", "order": "DESCENDING" }
       ]
     },
     {
-      "collectionGroup": "changeEvents",
+      "collectionGroup": "policyChanges",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "orgId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "detectedAt", "order": "DESCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "alerts",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "createdAt", "order": "DESCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "impacts",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     },
     {
@@ -75,11 +44,11 @@
   ],
   "fieldOverrides": [
     {
-      "collectionGroup": "impacts",
-      "fieldPath": "feedbackAt",
+      "collectionGroup": "watches",
+      "fieldPath": "serviceId",
       "indexes": [
-        { "queryScope": "COLLECTION_GROUP", "order": "ASCENDING" },
-        { "queryScope": "COLLECTION_GROUP", "order": "DESCENDING" }
+        { "queryScope": "COLLECTION", "order": "ASCENDING" },
+        { "queryScope": "COLLECTION_GROUP", "order": "ASCENDING" }
       ]
     }
   ]

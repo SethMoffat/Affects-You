@@ -2,7 +2,7 @@
   "name": "functions",
   "version": "0.1.0",
   "private": true,
-  "description": "Affects You backend — Main API, Ingestion Worker, Radar Worker (Firebase Functions v2).",
+  "description": "Affects You backend — Main API, Gmail detection, Policy Watcher, Notifications (Firebase Functions v2).",
   "main": "dist/index.js",
   "engines": {
     "node": "22"
@@ -13,8 +13,7 @@
     "test": "jest",
     "test:rules": "jest --config jest.rules.config.js --runInBand",
     "serve": "npm run build && firebase emulators:start --only functions,firestore,auth,pubsub,storage",
-    "deploy": "firebase deploy --only functions",
-    "test:qa": "firebase emulators:exec --only firestore --project demo-affects-qa \"jest --config jest.qa.config.js --runInBand\""
+    "deploy": "firebase deploy --only functions"
   },
   "dependencies": {
     "firebase-admin": "^13.0.2",

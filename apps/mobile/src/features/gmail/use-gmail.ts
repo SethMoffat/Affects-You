@@ -1,4 +1,5 @@
 import * as Linking from 'expo-linking';
+import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { httpsCallable } from 'firebase/functions';
 import { useCallback, useState } from 'react';
@@ -36,7 +37,17 @@ export function useGmailConnect() {
       if (Platform.OS === 'web') {
         window.location.assign(data.url);
       } else {
-        await WebBrowser.openAuthSessionAsync(data.url, returnUrl);
+        // On native the redirect back to the app arrives as the session
+        // RESULT — nothing re-opens the app for us, so we must navigate.
+        const result = await WebBrowser.openAuthSessionAsync(data.url, returnUrl);
+        if (result.type === 'success') {
+          // Carry the backend's gmail=connected|declined|error param through.
+          const params = new URL(result.url).searchParams;
+          const gmail = params.get('gmail') ?? 'connected';
+          router.push({ pathname: '/onboarding/scanning', params: { gmail } });
+        } else if (result.type === 'cancel' || result.type === 'dismiss') {
+          setError('Connection was cancelled. You can try again or pick services manually.');
+        }
       }
     } catch (err) {
       console.warn('[gmail] connect failed', err);
@@ -52,19 +63,15 @@ export function useGmailConnect() {
 export function useGmailActions() {
   const [busy, setBusy] = useState(false);
 
-  const startScan = useCallback(async () => {
+  const startScan = useCallback(async (): Promise<{ started: boolean; reason?: string }> => {
     setBusy(true);
     try {
-      await httpsCallable(functions, 'startGmailScan')({});
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  const syncNow = useCallback(async () => {
-    setBusy(true);
-    try {
-      await httpsCallable(functions, 'gmailSyncNow')({});
+      const call = httpsCallable<Record<string, never>, { started: boolean; reason?: string }>(
+        functions,
+        'startGmailScan',
+      );
+      const { data } = await call({});
+      return data;
     } finally {
       setBusy(false);
     }
@@ -79,5 +86,5 @@ export function useGmailActions() {
     }
   }, []);
 
-  return { startScan, syncNow, disconnect, busy };
+  return { startScan, disconnect, busy };
 }

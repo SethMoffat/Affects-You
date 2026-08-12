@@ -199,3 +199,49 @@ A running log, per phase. Newest entries at the bottom of each section.
 - **Final counts**: 154 unit/scenario tests + 19 Firestore-rules emulator
   tests; functions bundle builds (esbuild, 31.8MB); web export renders all 20
   routes statically.
+
+## Phase 9 — The OTA pivot (supersedes Phases 4–7 product surface)
+
+The product was rebuilt around policy-change monitoring: Affects You now
+watches Terms of Service / Privacy Policy documents via Open Terms Archive
+and notifies the users watching each service. Radar (page crawling), the
+Impact Engine (plan matching), relationships, and the admin review UI were
+retired; the design creed survived the pivot intact.
+
+- **Open Terms Archive behind a provider seam.** The pipeline consumes a
+  `ChangeDataProvider` interface, never OTA directly. OTA's collection API
+  endpoint is resolved at runtime from opentermsarchive.org/collections.json
+  (the bare-IP servers documented there have moved before) with
+  `OTA_API_BASE_URL` as a pin/escape hatch. 404 = "not tracked" (permanent,
+  config drift); other failures are transient and ride the existing
+  backoff/failing health model. ODC-By attribution links the archived version
+  from the change-detail screen.
+- **We keep our own copy of the last processed version** in Cloud Storage and
+  diff locally instead of trusting provider history endpoints — the cursor
+  advances only after a version is fully processed, so a Gemini outage
+  re-analyzes rather than losing a change (the radar invariant, kept).
+- **Meaningfulness has two gates**: a deterministic trivial-change filter
+  (whitespace, Markdown reshuffling, date stamps, punctuation/case churn)
+  suppresses for free; the model judges only real diffs and only through
+  `PolicyAnalysisSchema` (string caps are transforms, so a rambling model
+  degrades instead of failing). Invalid output → `unclassified` change,
+  stored, never shown, retried.
+- **The free tier is enforced server-side**: `setWatchedServices` is the only
+  writer of watches (transactional ≤3 + catalog membership); rules deny direct
+  client writes so the limit cannot be bypassed. `MAX_WATCHED_SERVICES` lives
+  in the shared package so app copy and backend enforcement can't drift.
+- **Gmail detection is metadata-only.** The old extraction pipeline (bodies,
+  Gemini, relationships, curation) is gone; detection reads From/Subject of
+  targeted searches, matches registrable sender domains and display-name
+  aliases against the catalog, scores by frequency × recency × billing-ish
+  subjects, and stores only the ranked list. Unsupported senders are dropped
+  at detection time.
+- **Notification fan-out chooses "rare duplicate over silent miss"**: the
+  delivery doc is created after the sends with real channel outcomes; a crash
+  between send and write can re-notify on retry, which we prefer to a user
+  never learning about a change. Deliveries also carry the app's unread state.
+- **The lost lib/ directories were rebuilt from call-site evidence** (the
+  `.gitignore` bare `lib/` pattern had kept them out of every commit) and the
+  pattern narrowed to `services/functions/lib/` with a warning comment. The
+  QA simulation and its report described the retired pipeline and were
+  removed rather than left to rot.

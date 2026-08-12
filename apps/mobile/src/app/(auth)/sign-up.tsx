@@ -46,8 +46,8 @@ export default function SignUpScreen() {
         <View style={styles.form}>
           <ThemedText type="title">Create your account</ThemedText>
           <ThemedText themeColor="textSecondary">
-            Affects You watches the services you pay for and tells you when something changes that
-            matters to you.
+            Affects You watches the rules of the services you use and tells you when something
+            important changes.
           </ThemedText>
 
           <GoogleButton onPress={google.signIn} loading={google.busy} />

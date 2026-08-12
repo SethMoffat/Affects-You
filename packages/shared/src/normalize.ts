@@ -60,17 +60,50 @@ export function keySubsetOf(a: string, b: string): boolean {
   return a.split(' ').every((w) => bw.has(w));
 }
 
-/** Extract the registrable domain-ish key from an email address or hostname. */
+/**
+ * Multi-label public suffixes where "last two labels" is NOT a registrable
+ * domain ('amazon.co.uk' must key as amazon.co.uk, never co.uk — a two-label
+ * key there would match EVERY .co.uk sender). Covers the ccTLD families that
+ * appear in consumer sender domains; not a full public-suffix list by design.
+ */
+const MULTI_LABEL_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'me.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.nz',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'co.kr',
+  'co.in',
+  'com.br',
+  'com.mx',
+  'com.ar',
+  'com.tr',
+  'com.sg',
+  'com.hk',
+  'com.tw',
+  'co.za',
+  'com.cn',
+]);
+
+/** Extract the registrable domain key from an email address or hostname. */
 export function domainKey(emailOrHost: string): string {
   const host = emailOrHost.includes('@') ? emailOrHost.split('@')[1]! : emailOrHost;
   const clean = host
     .toLowerCase()
     .replace(/^www\./, '')
     .trim();
-  // Keep last two labels (adobe.com from mail.adobe.com). Good enough for
-  // registry domains, which are stored in registrable form.
   const labels = clean.split('.');
-  return labels.length <= 2 ? clean : labels.slice(-2).join('.');
+  if (labels.length <= 2) return clean;
+  const lastTwo = labels.slice(-2).join('.');
+  // mail.amazon.co.uk -> amazon.co.uk; mail.adobe.com -> adobe.com
+  return MULTI_LABEL_SUFFIXES.has(lastTwo) ? labels.slice(-3).join('.') : lastTwo;
 }
 
 export interface AliasEntry {

@@ -1,11 +1,12 @@
-import { Ionicons } from '@expo/vector-icons';
+import { MAX_WATCHED_SERVICES } from '@affects-you/shared';
 import { router } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui/button';
+import { EyeIllustration } from '@/components/ui/eye-illustration';
 import { Screen } from '@/components/ui/screen';
-import { Spacing } from '@/constants/theme';
+import { Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function WelcomeScreen() {
@@ -14,16 +15,19 @@ export default function WelcomeScreen() {
   return (
     <Screen scroll={false}>
       <View style={styles.hero}>
-        <View style={[styles.mark, { backgroundColor: theme.accentSoft }]}>
-          <Ionicons name="shield-checkmark" size={40} color={theme.accent} />
-        </View>
+        <EyeIllustration size={150} />
         <ThemedText type="display" style={styles.center}>
           Affects You
         </ThemedText>
         <ThemedText type="default" themeColor="textSecondary" style={styles.center}>
-          When a company changes your price, your plan, or your terms — you’ll know. Calmly, and
-          only when it actually affects you.
+          Pick the services you use. We watch their rules. If something important changes, we tell
+          you.
         </ThemedText>
+        <View style={[styles.freePill, { backgroundColor: theme.accentSoft }]}>
+          <ThemedText type="smallBold" style={{ color: theme.accent }}>
+            Free — watch up to {MAX_WATCHED_SERVICES} services
+          </ThemedText>
+        </View>
       </View>
 
       <View style={styles.actions}>
@@ -42,15 +46,13 @@ const styles = StyleSheet.create({
     gap: Spacing.three,
     paddingHorizontal: Spacing.three,
   },
-  mark: {
-    width: 88,
-    height: 88,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: Spacing.two,
-  },
   center: { textAlign: 'center' },
+  freePill: {
+    borderRadius: Radius.full,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+    marginTop: Spacing.one,
+  },
   actions: {
     gap: Spacing.two,
     paddingBottom: Spacing.four,

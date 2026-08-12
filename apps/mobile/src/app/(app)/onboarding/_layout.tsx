@@ -4,6 +4,8 @@ export default function OnboardingLayout() {
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="index" />
+      <Stack.Screen name="method" />
+      <Stack.Screen name="pick" />
       <Stack.Screen name="connect" />
       <Stack.Screen name="scanning" />
       <Stack.Screen name="results" />

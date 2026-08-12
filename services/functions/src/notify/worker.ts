@@ -1,58 +1,45 @@
 import { onMessagePublished } from 'firebase-functions/v2/pubsub';
 import {
-  AlertSchema,
-  ChangeEventSchema,
-  ImpactSchema,
-  RelationshipSchema,
+  DeliverySchema,
+  PolicyChangeSchema,
   UserSchema,
-  formatMoney,
-  type Alert,
-  type ChangeEventType,
+  WatchSchema,
+  type Delivery,
+  type PolicyChange,
 } from '@affects-you/shared';
-import {
-  ALERT_EMAIL_FROM,
-  APP_PUBLIC_URL,
-  IMPACT_NOTIFY_MIN_CONFIDENCE,
-  REGION,
-  RESEND_API_KEY,
-} from '../config';
+import { ALERT_EMAIL_FROM, APP_PUBLIC_URL, REGION, RESEND_API_KEY } from '../config';
 import { audit } from '../lib/audit';
-import { COL, db, now } from '../lib/firestore';
-import { deterministicId } from '../lib/ids';
+import { COL, COLLECTION_GROUPS, db, now } from '../lib/firestore';
 import { claimJob, completeJob, failJob, TOPICS } from '../lib/jobs';
 import { log } from '../lib/logger';
-import { sendAlertEmail } from './email';
+import { sendChangeEmail } from './email';
 import { sendPush } from './push';
-import { meetsMinSeverity, severityFor } from './severity';
 
 /**
- * Alert worker: Impact → Alert (+ push/email when it clears the bars).
- *
- * Conservative by design:
- *   - one alert per (user, changeEvent, relationship), forever (dedupeKey)
- *   - low-confidence impacts stay in-app only
- *   - severity must clear the user's own minSeverity for push/email
- *   - notification failures never fail the alert (channels marked 'failed')
+ * Fan one published policy change out to every user watching that service.
+ * Delivery docs are the idempotency record: one per (user, change), created
+ * after the sends with the real channel outcomes. The narrow crash window
+ * between a send and the doc write means a retry can rarely double-send —
+ * chosen deliberately over the opposite failure (a user silently never told).
  */
-export const onAlertNotify = onMessagePublished(
+export const onPolicyNotify = onMessagePublished(
   {
-    topic: TOPICS.alertNotify,
+    topic: TOPICS.policyNotify,
     region: REGION,
     secrets: [RESEND_API_KEY],
-    timeoutSeconds: 120,
+    timeoutSeconds: 300,
+    memory: '512MiB',
     retry: false,
   },
   async (event) => {
-    const { jobId, userId, impactId } = event.data.message.json as {
-      jobId: string;
-      userId: string;
-      impactId: string;
-    };
-    if (!jobId || !userId || !impactId) return;
-    if (!(await claimJob(jobId))) return;
-
+    const { jobId, changeId } = event.data.message.json as { jobId: string; changeId: string };
+    if (!jobId || !changeId) return;
+    if (!(await claimJob(jobId))) {
+      log.info('policy notify duplicate delivery — skipped', { jobId });
+      return;
+    }
     try {
-      await processImpactAlert(userId, impactId);
+      await processPolicyNotify(changeId);
       await completeJob(jobId);
     } catch (err) {
       const verdict = await failJob(jobId, err);
@@ -61,156 +48,130 @@ export const onAlertNotify = onMessagePublished(
   },
 );
 
-export async function processImpactAlert(userId: string, impactId: string): Promise<void> {
-  const impactSnap = await db.collection(COL.impacts(userId)).doc(impactId).get();
-  if (!impactSnap.exists) {
-    log.warn('impact missing for alert', { userId, impactId });
+/** Notification copy: "Spotify changed its Privacy Policy — …". */
+export function composeNotification(change: PolicyChange): { title: string; body: string } {
+  return {
+    title: `${change.serviceName} changed its ${change.policyKind}`,
+    body: change.whatChanged,
+  };
+}
+
+export async function processPolicyNotify(changeId: string): Promise<void> {
+  const changeSnap = await db.collection(COL.policyChanges).doc(changeId).get();
+  if (!changeSnap.exists) {
+    log.warn('policy change vanished before notify', { changeId });
     return;
   }
-  const impactParsed = ImpactSchema.safeParse({ ...impactSnap.data(), id: impactId });
-  if (!impactParsed.success) {
-    log.error('impact failed validation', { impactId });
+  const parsed = PolicyChangeSchema.safeParse({ ...changeSnap.data(), id: changeId });
+  if (!parsed.success) {
+    log.error('policy change failed validation', { changeId });
     return;
   }
-  const impact = impactParsed.data;
-
-  const dedupeKey = `${userId}:${impact.changeEventId}:${impact.relationshipId}`;
-  const alertId = deterministicId('alert', dedupeKey);
-  const existing = await db.collection(COL.alerts(userId)).doc(alertId).get();
-  if (existing.exists) {
-    log.info('alert already exists — deduped', { alertId });
+  const change = parsed.data;
+  if (change.status !== 'published') {
+    log.info('change not published — no notifications', { changeId, status: change.status });
     return;
   }
 
-  // Context: event types for severity, relationship for renewal timing.
-  const eventSnap = await db.collection(COL.changeEvents).doc(impact.changeEventId).get();
-  const eventParsed = ChangeEventSchema.safeParse({
-    ...eventSnap.data(),
-    id: impact.changeEventId,
-  });
-  const eventTypes: ChangeEventType[] = eventParsed.success ? eventParsed.data.eventTypes : [];
+  const watchers = await db
+    .collectionGroup(COLLECTION_GROUPS.watches)
+    .where('serviceId', '==', change.serviceId)
+    .get();
 
-  const relSnap = await db.collection(COL.relationships(userId)).doc(impact.relationshipId).get();
-  const relParsed = RelationshipSchema.safeParse({
-    ...relSnap.data(),
-    id: impact.relationshipId,
-  });
-  const renewalDate = relParsed.success ? relParsed.data.renewalDate : undefined;
+  let notified = 0;
+  let skipped = 0;
+  let transportFailures = 0;
+  for (const watchDoc of watchers.docs) {
+    const watch = WatchSchema.safeParse(watchDoc.data());
+    if (!watch.success) continue;
+    const outcome = await notifyWatcher(change, watch.data.userId);
+    if (outcome === 'notified') notified += 1;
+    else if (outcome === 'transport-failed') transportFailures += 1;
+    else skipped += 1;
+  }
 
-  const severity = severityFor({ ...impact, ...(renewalDate ? { renewalDate } : {}) }, eventTypes);
-
-  const what = [impact.productName || impact.orgName, impact.planName].filter(Boolean).join(' ');
-  const title = titleFor(impact.orgName, eventTypes, impact.deltaAmount);
-  const bodyParts: string[] = [what];
-  if (impact.deltaAmount !== undefined && impact.deltaPeriod) {
-    bodyParts.push(
-      `${formatMoney(impact.deltaAmount, impact.currency ?? 'USD', { signed: true })}/${periodWord(impact.deltaPeriod)}`,
+  if (transportFailures > 0) {
+    // Users whose every channel failed have no delivery doc yet; throwing
+    // routes through failJob so the ledger retries them (already-delivered
+    // users are skipped by their delivery docs).
+    throw new Error(
+      `notify fan-out incomplete: ${transportFailures} watcher(s) hit transport failures`,
     );
   }
-  if (impact.effectiveDate) bodyParts.push(`effective ${impact.effectiveDate}`);
-  const body = bodyParts.join(' · ');
+
+  await changeSnap.ref.update({ notifiedAt: now(), updatedAt: now() });
+  await audit('policy_change.notified', {
+    changeId,
+    serviceId: change.serviceId,
+    watchers: watchers.size,
+    notified,
+    skipped,
+  });
+  log.info('policy change fan-out complete', { changeId, watchers: watchers.size, notified });
+}
+
+async function notifyWatcher(
+  change: PolicyChange,
+  userId: string,
+): Promise<'notified' | 'skipped' | 'transport-failed'> {
+  const deliveryRef = db.collection(COL.deliveries(userId)).doc(change.id);
+
+  // Retry fast-path: this user was already handled for this change.
+  if ((await deliveryRef.get()).exists) return 'skipped';
+
+  const userSnap = await db.collection(COL.users).doc(userId).get();
+  if (!userSnap.exists) return 'skipped';
+  const user = UserSchema.safeParse({ ...userSnap.data(), uid: userId });
+  if (!user.success) {
+    log.warn('user doc failed validation during notify', { userId });
+    return 'skipped';
+  }
+  const prefs = user.data.notifications;
+  const { title, body } = composeNotification(change);
+
+  let push: Delivery['channels']['push'] = 'skipped';
+  if (prefs.push && user.data.pushTokens.length > 0) {
+    push = await sendPush({
+      uid: userId,
+      tokens: user.data.pushTokens,
+      title,
+      body,
+      changeId: change.id,
+    });
+  }
+
+  let email: Delivery['channels']['email'] = 'skipped';
+  if (prefs.email && user.data.email) {
+    email = await sendChangeEmail({
+      apiKey: RESEND_API_KEY.value(),
+      from: ALERT_EMAIL_FROM.value(),
+      to: user.data.email,
+      appUrl: APP_PUBLIC_URL.value(),
+      change,
+    });
+  }
+
+  // Every attempted channel failed (transient transport trouble): record no
+  // delivery doc so a job-ledger retry re-attempts this user, instead of
+  // freezing 'failed' as a permanent outcome. Partial success is final.
+  const attempted = [push, email].filter((c) => c !== 'skipped');
+  if (attempted.length > 0 && attempted.every((c) => c === 'failed')) {
+    return 'transport-failed';
+  }
 
   const t = now();
-  const alert: Alert = AlertSchema.parse({
-    id: alertId,
+  const delivery = DeliverySchema.parse({
+    changeId: change.id,
     userId,
-    impactId,
-    changeEventId: impact.changeEventId,
-    relationshipId: impact.relationshipId,
-    title,
-    body,
-    severity,
-    status: 'active',
+    serviceId: change.serviceId,
+    channels: { push, email },
     read: false,
-    channels: { push: 'pending', email: 'pending' },
-    dedupeKey,
     createdAt: t,
     updatedAt: t,
   });
-
-  const created = await db
-    .collection(COL.alerts(userId))
-    .doc(alertId)
-    .create(alert)
-    .then(() => true)
-    .catch((err: { code?: number }) => {
-      if (err.code === 6) return false;
-      throw err;
-    });
-  if (!created) return;
-
-  await audit('alert.created', { userId, alertId, impactId, severity });
-
-  // Decide external notifications.
-  const userSnap = await db.collection(COL.users).doc(userId).get();
-  const userParsed = UserSchema.safeParse(userSnap.data());
-  const user = userParsed.success ? userParsed.data : undefined;
-
-  const confident = impact.confidence >= IMPACT_NOTIFY_MIN_CONFIDENCE;
-  const minSeverity = user?.notifications.minSeverity ?? 'material';
-  const clearsBar = confident && meetsMinSeverity(severity, minSeverity);
-
-  let pushResult: 'sent' | 'failed' | 'skipped' = 'skipped';
-  if (clearsBar && user && user.notifications.push && user.pushTokens.length > 0) {
-    pushResult = await sendPush({
-      uid: userId,
-      tokens: user.pushTokens,
-      title,
-      body,
-      alertId,
-    });
-  }
-
-  let emailResult: 'sent' | 'failed' | 'skipped' = 'skipped';
-  if (clearsBar && user && user.notifications.email) {
-    emailResult = await sendAlertEmail({
-      apiKey: RESEND_API_KEY.value(),
-      from: ALERT_EMAIL_FROM.value(),
-      to: user.email,
-      title,
-      body,
-      reason: impact.reason,
-      consequence: impact.consequence,
-      appUrl: APP_PUBLIC_URL.value(),
-      alertId,
-    });
-  }
-
-  await db.collection(COL.alerts(userId)).doc(alertId).update({
-    'channels.push': pushResult,
-    'channels.email': emailResult,
-    updatedAt: now(),
+  await deliveryRef.create(delivery).catch((err: { code?: number }) => {
+    if (err.code !== 6) throw err; // ALREADY_EXISTS — concurrent retry won
   });
-  await audit('notification.sent', { userId, alertId, push: pushResult, email: emailResult });
-  log.info('alert processed', { alertId, severity, push: pushResult, email: emailResult });
-}
 
-function titleFor(orgName: string, eventTypes: ChangeEventType[], deltaAmount?: number): string {
-  if (eventTypes.includes('PRICE_CHANGE')) {
-    if (deltaAmount !== undefined && deltaAmount < 0) return `${orgName} lowered your price`;
-    return `${orgName} changed your pricing`;
-  }
-  if (eventTypes.includes('CANCELLATION_CHANGE'))
-    return `${orgName} changed its cancellation policy`;
-  if (eventTypes.includes('BILLING_CHANGE')) return `${orgName} changed how billing works`;
-  if (eventTypes.includes('PLAN_CHANGE')) return `${orgName} changed its plans`;
-  if (eventTypes.includes('FEATURE_REMOVED')) return `${orgName} removed something from your plan`;
-  if (eventTypes.includes('FEATURE_ADDED')) return `${orgName} added something to your plan`;
-  if (eventTypes.includes('TERMS_CHANGE')) return `${orgName} updated its terms`;
-  return `${orgName} changed something that affects you`;
-}
-
-function periodWord(period: string): string {
-  switch (period) {
-    case 'weekly':
-      return 'week';
-    case 'monthly':
-      return 'month';
-    case 'quarterly':
-      return 'quarter';
-    case 'yearly':
-      return 'year';
-    default:
-      return period;
-  }
+  return push === 'sent' || email === 'sent' ? 'notified' : 'skipped';
 }

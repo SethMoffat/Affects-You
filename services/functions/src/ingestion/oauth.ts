@@ -58,6 +58,15 @@ export const gmailAuthUrl = onCall(
       now() + STATE_TTL_MS,
     );
 
+    // Session binding: the callback only accepts a state this user's session
+    // actually requested (prevents connect-CSRF, where an attacker completes
+    // the flow with a state minted for a different session).
+    const { sha256 } = await import('../lib/ids');
+    await db
+      .collection(COL.users)
+      .doc(auth.uid)
+      .set({ gmail: { pendingConnect: sha256(state) }, updatedAt: now() }, { merge: true });
+
     const client = makeOAuthClient({
       clientId,
       clientSecret: GOOGLE_OAUTH_CLIENT_SECRET.value(),
@@ -104,8 +113,25 @@ export const gmailOAuthCallback = onRequest(
     };
     const target = safeReturnUrl(returnUrl, appUrl);
 
+    // Session binding: this exact state must be the one the user's session
+    // requested via gmailAuthUrl (and it is single-use).
+    const { sha256 } = await import('../lib/ids');
+    const userSnap = await db.collection(COL.users).doc(uid).get();
+    const pending = (userSnap.data()?.gmail as { pendingConnect?: string } | undefined)
+      ?.pendingConnect;
+    if (!userSnap.exists || !pending || pending !== sha256(stateRaw!)) {
+      res
+        .status(400)
+        .send('This connection link is invalid or expired. Please try again from the app.');
+      return;
+    }
+
     if (oauthError || !code) {
       // User declined consent — return to the app without side effects.
+      await db
+        .collection(COL.users)
+        .doc(uid)
+        .set({ gmail: { pendingConnect: '' }, updatedAt: now() }, { merge: true });
       res.redirect(`${target}${target.includes('?') ? '&' : '?'}gmail=declined`);
       return;
     }
@@ -139,7 +165,15 @@ export const gmailOAuthCallback = onRequest(
         .collection(COL.users)
         .doc(uid)
         .set(
-          { gmail: { connected: true, scanStatus: 'scanning' }, updatedAt: now() },
+          {
+            gmail: {
+              connected: true,
+              scanStatus: 'scanning',
+              scanStartedAt: now(),
+              pendingConnect: '',
+            },
+            updatedAt: now(),
+          },
           { merge: true },
         );
 

@@ -83,10 +83,14 @@ describe('free subscriptions pass the funnel (refined delivery)', () => {
 
   it('clear confirmations pass the body filter without a money amount', () => {
     expect(
-      passesBodyFilter('Welcome! Your Spotify subscription is now active. Manage your plan anytime.'),
+      passesBodyFilter(
+        'Welcome! Your Spotify subscription is now active. Manage your plan anytime.',
+      ),
     ).toBe(true);
     expect(passesBodyFilter('Your membership was activated today. Enjoy!')).toBe(true);
-    expect(passesBodyFilter('Thanks for subscribing — your first issue arrives Friday.')).toBe(true);
+    expect(passesBodyFilter('Thanks for subscribing — your first issue arrives Friday.')).toBe(
+      true,
+    );
   });
 
   it('moneyless marketing still fails', () => {
@@ -105,7 +109,9 @@ describe('free subscriptions pass the funnel (refined delivery)', () => {
     );
     expect(passesMetadataFilter(meta('no-reply@spotify.com', 'Your Premium has ended'))).toBe(true);
     expect(
-      passesMetadataFilter(meta('billing@netflix.com', 'Your Netflix subscription has been canceled')),
+      passesMetadataFilter(
+        meta('billing@netflix.com', 'Your Netflix subscription has been canceled'),
+      ),
     ).toBe(true);
   });
 

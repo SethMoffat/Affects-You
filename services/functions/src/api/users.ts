@@ -6,8 +6,10 @@ import { COL, db, now } from '../lib/firestore';
 import { log } from '../lib/logger';
 
 /**
- * Idempotently provision the Firestore user document after first sign-in.
- * Client calls this right after authentication; safe to call repeatedly.
+ * Idempotently provision the Firestore user document. The app provisions
+ * client-side (features/auth/ensure-user.ts) so it works before functions
+ * are deployed; this callable is the backend path for other clients and
+ * recovery. Safe to call repeatedly.
  */
 export const ensureUser = onCall({ region: REGION }, async (request) => {
   const auth = request.auth;

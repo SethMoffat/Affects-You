@@ -41,6 +41,16 @@ describe('domainKey', () => {
   it('handles bare hostnames', () => {
     expect(domainKey('www.spotify.com')).toBe('spotify.com');
   });
+
+  it('keeps registrable domains under multi-label public suffixes', () => {
+    // Regression: 'amazon.co.uk' must never key as 'co.uk' — that key would
+    // match every .co.uk sender in the detection index.
+    expect(domainKey('amazon.co.uk')).toBe('amazon.co.uk');
+    expect(domainKey('order-update@mail.amazon.co.uk')).toBe('amazon.co.uk');
+    expect(domainKey('hello@deliveroo.co.uk')).toBe('deliveroo.co.uk');
+    expect(domainKey('news@some-random-shop.co.uk')).toBe('some-random-shop.co.uk');
+    expect(domainKey('billing@foo.com.au')).toBe('foo.com.au');
+  });
 });
 
 describe('alias resolution', () => {

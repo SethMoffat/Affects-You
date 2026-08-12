@@ -10,7 +10,7 @@ export default function AppLayout() {
   const { userDoc } = useUserDoc();
   const segments = useSegments() as string[];
 
-  // Tapping a push notification routes to its alert.
+  // Tapping a push notification deep-links to its policy change.
   useNotificationDeepLinks();
 
   if (initializing) return null;
@@ -28,6 +28,7 @@ export default function AppLayout() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="onboarding" />
+      <Stack.Screen name="change/[id]" />
     </Stack>
   );
 }

@@ -4,7 +4,9 @@ node_modules/
 # Builds
 dist/
 build/
-lib/
+# Compiled functions output only — a bare `lib/` here once swallowed hand-written
+# src/lib source directories (unrecoverable data loss). Never widen this again.
+services/functions/lib/
 .expo/
 web-build/
 *.tsbuildinfo

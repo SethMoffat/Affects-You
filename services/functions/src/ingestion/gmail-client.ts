@@ -68,8 +68,10 @@ export async function markGmailDisconnected(uid: string, reason?: string): Promi
           connected: false,
           scanStatus: 'never',
           ...(reason ? { scanError: reason } : {}),
-          historyId: FieldValue.delete(),
-          watchExpiration: FieldValue.delete(),
+          // Detection results derive from the mailbox — clear them with it.
+          detected: [],
+          emailAddress: FieldValue.delete(),
+          pendingConnect: FieldValue.delete(),
         },
         updatedAt: now(),
       },

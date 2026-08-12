@@ -1,67 +1,62 @@
 # Affects You
 
-Affects You watches the paid services in your life — subscriptions, memberships, tools — and
-tells you when a company changes something that materially affects **you**: your price, your
-plan, your billing, your cancellation rights, your terms.
+Affects You watches the **Terms of Service** and **Privacy Policy** of the
+services you use and tells you — in plain English — when something important
+changes.
 
-Most days it says one calm thing: _Everything looks good._
+> Pick the services you use. Affects You watches their rules. If something
+> important changes, we tell you.
 
-## How it works
+- **Free tier:** watch up to 3 services. No payments in the product yet.
+- **Data source:** [Open Terms Archive](https://opentermsarchive.org) (the
+  `contrib` collection), consumed server-side under the ODC-By license, behind
+  a provider abstraction so additional sources or our own crawlers can be
+  added without touching the app.
+- **Find your services:** pick them manually, or connect Gmail (read-only)
+  and we detect the services you use from **sender metadata only** — bodies
+  are never fetched, and nothing about your mailbox is stored beyond the
+  ranked service list.
+- **Notifications:** push and email by default; push-only, email-only, or
+  neither in Settings. Formatting-only and typo-only policy edits never
+  notify anyone.
 
-1. **Connect Gmail.** Deterministic searches find receipts, renewals, and plan confirmations.
-   Only those messages are sent (individually, minimally) to Gemini for structured extraction.
-2. **Approve your services.** Extractions become _Relationships_ — "you pay Adobe $59.99/month
-   for Creative Cloud Individual" — which you can edit, pause, or delete.
-3. **Radar watches official pages.** Every monitored source (pricing, terms, cancellation
-   policies) is fetched once globally, normalized, hashed, and diffed. Only meaningfully changed
-   text ever reaches an AI model.
-4. **Impact Engine connects the dots.** A confirmed change is matched against relationships with
-   database queries first, AI only for genuine ambiguity — producing a personal explanation:
-   _"Your subscription renews after the new price takes effect: about +$120/year."_
-5. **You get one alert.** In-app, push, and email — only when something is material.
+## Repo layout
 
-## Repository layout
+| Path                 | What it is                                                          |
+| -------------------- | ------------------------------------------------------------------- |
+| `apps/mobile`        | Expo (SDK 57) app — iOS-first, also Android/web                     |
+| `packages/shared`    | Zod schemas shared by app + backend (single source of truth)        |
+| `services/functions` | Firebase Functions v2 backend (one esbuild bundle)                  |
+| `scripts/`           | Catalog seed (`seed-catalog.mjs` + `catalog-data.mjs`), admin grant |
+| `docs/`              | Architecture, decisions, setup                                      |
 
-| Path                 | What it is                                                                        |
-| -------------------- | --------------------------------------------------------------------------------- |
-| `apps/mobile`        | Expo app (iOS, Android, responsive web) — React Native + TypeScript + Expo Router |
-| `packages/shared`    | Data model, zod validation schemas, pure domain logic (used by app + backend)     |
-| `services/functions` | Backend (Firebase Functions v2): Main API, Ingestion Worker, Radar Worker         |
-| `firestore.rules`    | Security rules — user isolation, backend-only pipeline writes                     |
-| `docs/`              | Setup guide, architecture, and implementation decisions                           |
+## How it works (short version)
 
-## Quick start
+1. `policyScheduler` (hourly) finds tracked policies due for a check and
+   enqueues jobs (Pub/Sub + a Firestore jobs ledger for exactly-once work).
+2. `onPolicyCheck` asks Open Terms Archive for the latest version of that
+   document. Same version → done. New version → diff against our stored copy,
+   drop trivial changes deterministically, then ask Gemini one question about
+   the changed lines only: _is this meaningful to a normal user, and how would
+   you explain it?_ The answer is schema-validated; invalid output is stored
+   as `unclassified`, never shown, and retried.
+3. Meaningful changes become `policyChanges` documents and `onPolicyNotify`
+   fans them out to every watcher, respecting each user's channel prefs.
+4. The app shows a friendly eye watching your services, a change history, and
+   a detail screen with _what changed_, _why you might care_, and before/after
+   excerpts — never a wall of legalese.
+
+## Development
 
 ```bash
 npm install
-
-# App (needs apps/mobile/.env — see docs/SETUP.md)
-npm run app          # Expo dev server (iOS/Android/web)
-npm run web          # web directly
-
-# Quality gates
-npm run typecheck
-npm test
-npm run lint
-npm run format:check
-
-# Firestore rules tests (needs Java for the emulator)
-npx firebase emulators:exec --only firestore --project demo-affects-you "npm --prefix services/functions run test:rules"
+npm run typecheck        # all workspaces
+npm test                 # all workspaces
+npm run emulators        # firebase emulator suite
+node scripts/seed-catalog.mjs   # seed the services catalog (emulator or prod)
+npm run app              # Expo dev server
 ```
 
-## Configuration & secrets
-
-No credentials are committed, ever. See [docs/SETUP.md](docs/SETUP.md) for the full checklist:
-
-- `apps/mobile/.env` — Firebase web-app config (public identifiers, from `.env.example`)
-- `services/functions/.env` — non-secret runtime config
-- Secret Manager — `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_SECRET`, `RESEND_API_KEY`,
-  `TOKEN_ENCRYPTION_KEY` via `firebase functions:secrets:set`
-- `.firebaserc` — copy `.firebaserc.example` and set your project id
-
-## Documentation
-
-- [docs/SETUP.md](docs/SETUP.md) — project setup from zero to running beta
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system design and data flow
-- [docs/DECISIONS.md](docs/DECISIONS.md) — major implementation decisions per phase
-# Affects-You
+Secrets live in Google Secret Manager (`GEMINI_API_KEY`,
+`GOOGLE_OAUTH_CLIENT_SECRET`, `RESEND_API_KEY`, `TOKEN_ENCRYPTION_KEY`) —
+never in code, env files, or the client bundle. See `docs/SETUP.md`.
