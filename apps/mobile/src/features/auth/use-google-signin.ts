@@ -3,7 +3,7 @@ import {
   isErrorWithCode,
   statusCodes,
 } from '@react-native-google-signin/google-signin';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { env } from '@/lib/env';
 import { useAuth } from './auth-context';
@@ -40,11 +40,11 @@ export function useGoogleSignIn() {
   const { signInGoogleToken } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const [available, setAvailable] = useState(false);
 
-  useEffect(() => {
-    setAvailable(configureOnce());
-  }, []);
+  // Availability is a build-time fact — Babel inlines EXPO_PUBLIC_* values, so
+  // this can never change at runtime and needs no effect. configureOnce() is
+  // still called lazily inside signIn().
+  const available = Boolean(env.google.webClientId);
 
   async function signIn() {
     setError(undefined);

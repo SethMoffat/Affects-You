@@ -1,5 +1,6 @@
 import {
   GoogleAuthProvider,
+  OAuthProvider,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendPasswordResetEmail,
@@ -36,6 +37,16 @@ interface AuthContextValue {
   signInGoogleWeb(): Promise<void>;
   /** Completes a native Google sign-in from an id token. */
   signInGoogleToken(idToken: string): Promise<void>;
+  /**
+   * Completes a native Sign in with Apple. `rawNonce` must be the unhashed
+   * value whose SHA-256 was sent to Apple. `displayName` is only present on
+   * the user's very first authorization — Apple never sends it again.
+   */
+  signInAppleCredential(args: {
+    identityToken: string;
+    rawNonce: string;
+    displayName?: string;
+  }): Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -88,6 +99,28 @@ export function AuthProvider({ children }: PropsWithChildren) {
     await signInWithCredential(auth, credential);
   }, []);
 
+  const signInAppleCredential = useCallback(
+    async ({
+      identityToken,
+      rawNonce,
+      displayName,
+    }: {
+      identityToken: string;
+      rawNonce: string;
+      displayName?: string;
+    }) => {
+      const provider = new OAuthProvider('apple.com');
+      const credential = provider.credential({ idToken: identityToken, rawNonce });
+      const result = await signInWithCredential(auth, credential);
+      // Apple releases the name exactly once, on first authorization. If we
+      // don't persist it now it is gone for good, so capture it while we can.
+      if (displayName && !result.user.displayName) {
+        await updateProfile(result.user, { displayName });
+      }
+    },
+    [],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -98,6 +131,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       signOutUser,
       signInGoogleWeb,
       signInGoogleToken,
+      signInAppleCredential,
     }),
     [
       user,
@@ -107,6 +141,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       signOutUser,
       signInGoogleWeb,
       signInGoogleToken,
+      signInAppleCredential,
     ],
   );
 

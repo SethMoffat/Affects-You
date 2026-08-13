@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
+import { AppleButton } from '@/components/ui/apple-button';
 import { Button } from '@/components/ui/button';
 import { GoogleButton } from '@/components/ui/google-button';
 import { Screen } from '@/components/ui/screen';
@@ -10,12 +11,14 @@ import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/features/auth/auth-context';
 import { friendlyAuthError } from '@/features/auth/auth-errors';
+import { useAppleSignIn } from '@/features/auth/use-apple-signin';
 import { useGoogleSignIn } from '@/features/auth/use-google-signin';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function SignInScreen() {
   const { signInEmail } = useAuth();
   const google = useGoogleSignIn();
+  const apple = useAppleSignIn();
   const theme = useTheme();
 
   const [email, setEmail] = useState('');
@@ -49,7 +52,10 @@ export default function SignInScreen() {
         <View style={styles.form}>
           <ThemedText type="title">Welcome back</ThemedText>
 
-          <GoogleButton onPress={google.signIn} loading={google.busy} />
+          {apple.available ? <AppleButton onPress={apple.signIn} loading={apple.busy} /> : null}
+          {google.available ? (
+            <GoogleButton onPress={google.signIn} loading={google.busy} />
+          ) : null}
 
           <View style={styles.dividerRow}>
             <View style={[styles.divider, { backgroundColor: theme.border }]} />
@@ -78,9 +84,9 @@ export default function SignInScreen() {
             onSubmitEditing={submit}
           />
 
-          {(error ?? google.error) ? (
+          {(error ?? google.error ?? apple.error) ? (
             <ThemedText type="small" themeColor="danger">
-              {error ?? google.error}
+              {error ?? google.error ?? apple.error}
             </ThemedText>
           ) : null}
 
