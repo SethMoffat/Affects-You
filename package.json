@@ -39,7 +39,7 @@
     "prettier": "^3.4.2",
     "resend": "^4.1.1",
     "ts-jest": "^29.2.5",
-    "typescript": "~5.9.2",
+    "typescript": "~6.0.3",
     "zod": "^3.25.76"
   },
   "engines": {

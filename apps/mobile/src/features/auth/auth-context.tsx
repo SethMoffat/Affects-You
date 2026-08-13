@@ -32,7 +32,7 @@ interface AuthContextValue {
   signUpEmail(name: string, email: string, password: string): Promise<void>;
   resetPassword(email: string): Promise<void>;
   signOutUser(): Promise<void>;
-  /** Web only — native goes through useGoogleSignIn (expo-auth-session). */
+  /** Web only — native goes through useGoogleSignIn (@react-native-google-signin). */
   signInGoogleWeb(): Promise<void>;
   /** Completes a native Google sign-in from an id token. */
   signInGoogleToken(idToken: string): Promise<void>;

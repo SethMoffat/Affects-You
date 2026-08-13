@@ -1,87 +1,82 @@
-import * as Google from 'expo-auth-session/providers/google';
+import {
+  GoogleSignin,
+  isErrorWithCode,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
 import { useEffect, useState } from 'react';
-import { Platform } from 'react-native';
 
 import { env } from '@/lib/env';
 import { useAuth } from './auth-context';
+import { friendlyAuthError } from './auth-errors';
 
 /**
- * Cross-platform Google sign-in.
- * Web: Firebase popup. Native: expo-auth-session id-token flow, exchanged for
- * a Firebase credential. Requires the platform client ids in .env.
+ * Native Google sign-in (iOS/Android) via @react-native-google-signin.
+ * The web build resolves `use-google-signin.web.ts` instead — this module's
+ * native dependency never reaches the web bundle.
+ *
+ * Firebase needs an id token whose audience is the WEB client id, so that is
+ * what we configure even on native; the iOS client itself comes from
+ * GoogleService-Info.plist via the config plugin.
  */
+
+let configured = false;
+
+function configureOnce(): boolean {
+  const webClientId = env.google.webClientId;
+  if (!webClientId) return false;
+  if (!configured) {
+    GoogleSignin.configure({
+      webClientId,
+      ...(env.google.iosClientId ? { iosClientId: env.google.iosClientId } : {}),
+      // Firebase only needs the id token; no server auth code.
+      offlineAccess: false,
+    });
+    configured = true;
+  }
+  return true;
+}
+
 export function useGoogleSignIn() {
-  const { signInGoogleWeb, signInGoogleToken } = useAuth();
+  const { signInGoogleToken } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
-
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId: env.google.webClientId,
-    iosClientId: env.google.iosClientId,
-    androidClientId: env.google.androidClientId,
-  });
+  const [available, setAvailable] = useState(false);
 
   useEffect(() => {
-    if (!response) return;
-    // The auth-session response arrives as state from an external system; the
-    // token exchange happens on a microtask so no setState runs synchronously
-    // inside the effect body.
-    queueMicrotask(() => {
-      if (response.type === 'success') {
-        const idToken = response.params.id_token;
-        if (idToken) {
-          setBusy(true);
-          signInGoogleToken(idToken)
-            .catch((err) => setError(friendlyAuthError(err)))
-            .finally(() => setBusy(false));
-        }
-      } else if (response.type === 'error') {
-        setError('Google sign-in was interrupted. Please try again.');
-      }
-    });
-  }, [response, signInGoogleToken]);
-
-  const available = Platform.OS === 'web' || Boolean(request);
+    setAvailable(configureOnce());
+  }, []);
 
   async function signIn() {
     setError(undefined);
-    if (Platform.OS === 'web') {
-      setBusy(true);
-      try {
-        await signInGoogleWeb();
-      } catch (err) {
-        setError(friendlyAuthError(err));
-      } finally {
-        setBusy(false);
+    if (!configureOnce()) {
+      setError('Google sign-in isn’t configured on this build.');
+      return;
+    }
+    setBusy(true);
+    try {
+      // No-op on iOS; on Android it surfaces the Play Services update prompt.
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      const response = await GoogleSignin.signIn();
+
+      if (response.type === 'cancelled') return; // user backed out — not an error
+      const idToken = response.data.idToken;
+      if (!idToken) {
+        setError('Google didn’t return a sign-in token. Please try again.');
+        return;
       }
-    } else {
-      await promptAsync();
+      await signInGoogleToken(idToken);
+    } catch (err) {
+      if (isErrorWithCode(err) && err.code === statusCodes.IN_PROGRESS) return;
+      if (isErrorWithCode(err) && err.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+        setError('Google Play Services is unavailable or needs an update.');
+        return;
+      }
+      console.warn('[auth] google sign-in failed', err);
+      setError(friendlyAuthError(err));
+    } finally {
+      setBusy(false);
     }
   }
 
   return { signIn, busy, error, available };
-}
-
-export function friendlyAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code ?? '';
-  switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Email or password is incorrect.';
-    case 'auth/email-already-in-use':
-      return 'An account already exists with this email. Try signing in.';
-    case 'auth/weak-password':
-      return 'Please choose a password with at least 6 characters.';
-    case 'auth/invalid-email':
-      return 'That email address doesn’t look right.';
-    case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a moment and try again.';
-    case 'auth/network-request-failed':
-      return 'Network problem. Check your connection and try again.';
-    case 'auth/popup-closed-by-user':
-      return 'Sign-in was cancelled.';
-    default:
-      return 'Something went wrong. Please try again.';
-  }
 }

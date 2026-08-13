@@ -20,6 +20,10 @@ web-build/
 service-account*.json
 google-services*.json
 GoogleService-Info*.plist
+# ...except the iOS app's own config. It carries no secret (it ships inside
+# every copy of the app, and its API key is bundle-restricted and guarded by
+# Firestore rules), and EAS Build cannot receive gitignored files.
+!apps/mobile/GoogleService-Info.plist
 
 # Firebase
 .firebase/

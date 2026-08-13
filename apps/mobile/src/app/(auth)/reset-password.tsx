@@ -8,7 +8,7 @@ import { Screen } from '@/components/ui/screen';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/features/auth/auth-context';
-import { friendlyAuthError } from '@/features/auth/use-google-signin';
+import { friendlyAuthError } from '@/features/auth/auth-errors';
 
 export default function ResetPasswordScreen() {
   const { resetPassword } = useAuth();

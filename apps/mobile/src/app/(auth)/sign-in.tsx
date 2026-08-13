@@ -9,7 +9,8 @@ import { Screen } from '@/components/ui/screen';
 import { TextField } from '@/components/ui/text-field';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/features/auth/auth-context';
-import { friendlyAuthError, useGoogleSignIn } from '@/features/auth/use-google-signin';
+import { friendlyAuthError } from '@/features/auth/auth-errors';
+import { useGoogleSignIn } from '@/features/auth/use-google-signin';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function SignInScreen() {
