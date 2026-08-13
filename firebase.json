@@ -16,8 +16,14 @@
   ],
   "hosting": {
     "public": "apps/mobile/dist",
+    "predeploy": ["node scripts/copy-web-static.mjs"],
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-    "rewrites": [{ "source": "**", "destination": "/index.html" }]
+    "rewrites": [
+      { "source": "/privacy", "destination": "/privacy.html" },
+      { "source": "/terms", "destination": "/terms.html" },
+      { "source": "/radar", "destination": "/radar.html" },
+      { "source": "**", "destination": "/index.html" }
+    ]
   },
   "emulators": {
     "auth": { "port": 9099 },

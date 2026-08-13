@@ -135,16 +135,3 @@ export async function getMessageMeta(
     return undefined;
   }
 }
-
-export async function getMessageFull(
-  gmail: gmail_v1.Gmail,
-  id: string,
-): Promise<gmail_v1.Schema$Message | undefined> {
-  try {
-    const res = await gmail.users.messages.get({ userId: 'me', id, format: 'full' });
-    return res.data;
-  } catch (err) {
-    log.warn('gmail full fetch failed', { id, err: String(err) });
-    return undefined;
-  }
-}

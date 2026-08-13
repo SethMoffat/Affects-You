@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>About the Affects You crawler</title>
+    <meta
+      name="description"
+      content="What AffectsYouRadar is, why it requested your page, and how to contact us or ask it to stop."
+    />
+    <link rel="stylesheet" href="/_style.css" />
+  </head>
+  <body>
+    <main>
+      <p class="eyebrow">Affects You</p>
+      <h1>About our crawler</h1>
+      <p class="updated">If you found this page in your server logs, you're in the right place.</p>
+
+      <div class="card">
+        <p style="margin: 0 0 0.75rem"><strong>User-Agent</strong></p>
+        <p style="margin: 0">
+          <code>Mozilla/5.0 (compatible; AffectsYouRadar/1.0; +https://affectsyou.app/radar)</code>
+        </p>
+      </div>
+
+      <h2>What it does</h2>
+      <p>
+        Affects You is a consumer app that tells people when the companies they pay change their
+        Terms of Service or Privacy Policy. To do that we check whether those specific, publicly
+        published documents have changed.
+      </p>
+
+      <h2>What it requests, and how often</h2>
+      <ul>
+        <li>
+          <strong>Only specific policy pages</strong> — terms and privacy documents. We do not crawl
+          your site broadly, follow links, or index content.
+        </li>
+        <li>
+          <strong>At most twice a day per document</strong>, and typically less. One request serves
+          every one of our users who watches you — we never fetch per-user.
+        </li>
+        <li><strong>Plain GET requests only.</strong> No forms, no logins, no JavaScript execution.</li>
+        <li>
+          <strong>We back off on errors</strong>, exponentially up to 24 hours, and stop entirely
+          after repeated failures until a human looks at it.
+        </li>
+      </ul>
+      <p>
+        Most of our change data actually comes from
+        <a href="https://opentermsarchive.org" rel="noopener">Open Terms Archive</a>, a public-interest
+        archive of terms documents, which further reduces how often we contact you directly.
+      </p>
+
+      <h2>We only ever quote short excerpts</h2>
+      <p>
+        When we tell a user something changed, we show a short before/after excerpt and a link to
+        your page. We do not republish your documents in full, and we always send readers to the
+        source.
+      </p>
+
+      <h2>If you'd rather we didn't</h2>
+      <p>
+        We honour <code>robots.txt</code>. If you'd prefer we stop entirely, or you'd like to give
+        us a better endpoint to check — a feed, an API, or a change log — we'd genuinely prefer
+        that. Email
+        <a href="mailto:crawler@affectsyou.app">crawler@affectsyou.app</a> and a human will reply.
+      </p>
+
+      <h2>Something looks wrong?</h2>
+      <p>
+        If we're requesting a page we shouldn't be, requesting too often, or misrepresenting a
+        change, tell us at
+        <a href="mailto:crawler@affectsyou.app">crawler@affectsyou.app</a> and we'll fix it quickly.
+      </p>
+
+      <footer>
+        <p>
+          <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> ·
+          <a href="mailto:crawler@affectsyou.app">crawler@affectsyou.app</a>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

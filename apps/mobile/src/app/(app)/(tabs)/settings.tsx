@@ -30,6 +30,12 @@ import { db, functions } from '@/lib/firebase';
 
 import { ManageWatchesModal } from './index';
 
+/**
+ * Where the public legal pages live. App Review requires the privacy policy to
+ * be reachable from inside the app, not only from the store listing.
+ */
+const LEGAL_BASE_URL = 'https://this-affects-you.web.app';
+
 const NOTIF_LABELS: Record<NotifChoice, string> = {
   both: 'Push & Email',
   push: 'Push only',
@@ -278,6 +284,33 @@ export default function SettingsScreen() {
         <ThemedText type="small" themeColor="textSecondary">
           Affects You {Constants.expoConfig?.version ?? '0.1.0'}
         </ThemedText>
+
+        <View style={styles.legalRow}>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Privacy Policy"
+            onPress={() => void Linking.openURL(`${LEGAL_BASE_URL}/privacy`)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <ThemedText type="small" themeColor="accent">
+              Privacy Policy
+            </ThemedText>
+          </Pressable>
+          <ThemedText type="small" themeColor="textTertiary">
+            ·
+          </ThemedText>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Terms of Service"
+            onPress={() => void Linking.openURL(`${LEGAL_BASE_URL}/terms`)}
+            style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          >
+            <ThemedText type="small" themeColor="accent">
+              Terms of Service
+            </ThemedText>
+          </Pressable>
+        </View>
+
         <Pressable
           accessibilityRole="link"
           onPress={() => void Linking.openURL('https://opentermsarchive.org')}
@@ -313,6 +346,7 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   header: { gap: Spacing.one, marginTop: Spacing.two },
+  legalRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   row: { flexDirection: 'row', alignItems: 'center', gap: Spacing.three },
   rowText: { flex: 1, gap: 2 },
   avatar: {
