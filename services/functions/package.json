@@ -13,7 +13,8 @@
     "test": "jest",
     "test:rules": "jest --config jest.rules.config.js --runInBand",
     "serve": "npm run build && firebase emulators:start --only functions,firestore,auth,pubsub,storage",
-    "deploy": "firebase deploy --only functions"
+    "deploy": "firebase deploy --only functions",
+    "test:pipeline": "firebase emulators:exec --only firestore --project demo-affects-pipeline \"jest --config jest.pipeline.config.js --runInBand\""
   },
   "dependencies": {
     "firebase-admin": "^13.0.2",

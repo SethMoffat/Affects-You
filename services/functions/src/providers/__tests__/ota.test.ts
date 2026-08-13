@@ -13,7 +13,10 @@ afterEach(() => {
 });
 
 function mockFetch(handler: (url: string) => { status: number; body?: unknown }): void {
-  global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+  // Parameters<typeof fetch>[0] rather than the DOM's RequestInfo: this is a
+  // Node project without the DOM lib, so the global type is the only one that
+  // resolves in every TS/@types combination.
+  global.fetch = jest.fn(async (input: Parameters<typeof fetch>[0]) => {
     const url = String(input);
     const { status, body } = handler(url);
     return {
