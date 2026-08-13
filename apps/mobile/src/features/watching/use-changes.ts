@@ -40,10 +40,10 @@ export function useChanges(watchedServiceIds: string[]): {
   const [state, setState] = useState<ChangesState>({ key, changes: [], settled: false });
 
   useEffect(() => {
-    if (!key) {
-      setState({ key, changes: [], settled: true });
-      return;
-    }
+    // Nothing watched → nothing to subscribe to. The empty case is derived
+    // below rather than written from here, which would be a synchronous
+    // setState in an effect (cascading render).
+    if (!key) return;
     const q = query(
       collection(db, 'policyChanges'),
       where('serviceId', 'in', key.split(ID_SEPARATOR)),
@@ -64,6 +64,7 @@ export function useChanges(watchedServiceIds: string[]): {
     );
   }, [key]);
 
+  if (!key) return { changes: [], loading: false };
   const current = state.key === key ? state : undefined;
   return { changes: current?.changes ?? [], loading: !current?.settled };
 }
@@ -83,10 +84,8 @@ export function useChange(changeId: string): {
   const [state, setState] = useState<ChangeState>({ id: changeId, settled: false });
 
   useEffect(() => {
-    if (!changeId) {
-      setState({ id: changeId, settled: true });
-      return;
-    }
+    // Same reasoning as useChanges: the empty case is derived, not written.
+    if (!changeId) return;
     return onSnapshot(
       doc(db, 'policyChanges', changeId),
       (snap) => {
@@ -103,6 +102,7 @@ export function useChange(changeId: string): {
     );
   }, [changeId]);
 
+  if (!changeId) return { change: undefined, loading: false };
   const current = state.id === changeId ? state : undefined;
   return { change: current?.change, loading: !current?.settled };
 }

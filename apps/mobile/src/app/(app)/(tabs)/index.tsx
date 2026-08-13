@@ -84,13 +84,12 @@ export function ManageWatchesModal({ onClose }: { onClose: () => void }) {
   // mount-time seed could capture the pre-settle empty list, and Save would
   // then silently wipe every watch.
   const [selected, setSelected] = useState<string[] | undefined>(undefined);
-  useEffect(() => {
-    if (!watchesLoading) {
-      setSelected((prev) => prev ?? watchedServiceIds);
-    }
-  }, [watchesLoading, watchedServiceIds]);
 
-  const seeded = selected !== undefined;
+  // Derived, not seeded from an effect: `effectiveSelected` already falls back
+  // to the live list, so "usable" simply means the watches have settled (or
+  // the user has already touched something). Writing this from an effect was
+  // a synchronous setState-in-effect and bought nothing.
+  const seeded = selected !== undefined || !watchesLoading;
   const effectiveSelected = selected ?? watchedServiceIds;
   const atLimit = effectiveSelected.length >= MAX_WATCHED_SERVICES;
   const dirty = seeded && effectiveSelected.join('\n') !== watchedServiceIds.join('\n');
@@ -207,15 +206,22 @@ export default function HomeScreen() {
   });
 
   const params = useLocalSearchParams<{ manage?: string }>();
-  const [manageOpen, setManageOpen] = useState(false);
+  const [manuallyOpened, setManuallyOpened] = useState(false);
 
-  // Other screens can deep-link into the manage flow with `/?manage=1`.
-  useEffect(() => {
-    if (params.manage === '1') {
-      setManageOpen(true);
-      router.setParams({ manage: '' });
-    }
-  }, [params.manage]);
+  // Other screens deep-link in with `/?manage=1`. Reading the param during
+  // render (rather than copying it into state from an effect) means the sheet
+  // is open on the very first frame, with no flash of the closed screen.
+  const manageOpen = manuallyOpened || params.manage === '1';
+
+  function openManage() {
+    setManuallyOpened(true);
+  }
+
+  function closeManage() {
+    setManuallyOpened(false);
+    // Clear the deep-link param, or the sheet would immediately reopen.
+    if (params.manage) router.setParams({ manage: '' });
+  }
 
   // Gentle entrance: fade + drift up. Skipped entirely under reduce-motion.
   const [entrance] = useState(() => new Animated.Value(0));
@@ -304,7 +310,7 @@ export default function HomeScreen() {
           <View>
             <SectionHeader
               title="Watching"
-              action={{ label: 'Edit', onPress: () => setManageOpen(true) }}
+              action={{ label: 'Edit', onPress: openManage }}
             />
             <View style={styles.cards}>
               {watches.map((watch) => {
@@ -360,12 +366,12 @@ export default function HomeScreen() {
               Choose the services you rely on and we’ll tell you when their terms or privacy
               policies change — in plain English. Free for up to {MAX_WATCHED_SERVICES} services.
             </ThemedText>
-            <Button title="Choose services" onPress={() => setManageOpen(true)} />
+            <Button title="Choose services" onPress={openManage} />
           </Card>
         )}
       </Animated.View>
 
-      {manageOpen ? <ManageWatchesModal onClose={() => setManageOpen(false)} /> : null}
+      {manageOpen ? <ManageWatchesModal onClose={closeManage} /> : null}
     </Screen>
   );
 }

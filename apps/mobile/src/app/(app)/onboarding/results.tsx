@@ -1,7 +1,7 @@
 import { MAX_WATCHED_SERVICES, type Service } from '@affects-you/shared';
 import { router } from 'expo-router';
 import { doc, updateDoc } from 'firebase/firestore';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';
@@ -51,13 +51,12 @@ export default function OnboardingResults() {
   const recommended = ranked.slice(0, MAX_WATCHED_SERVICES);
   const more = ranked.slice(MAX_WATCHED_SERVICES);
 
-  // Pre-select the top picks once everything has arrived.
-  useEffect(() => {
-    if (selected !== undefined || loading || detected === undefined) return;
-    setSelected(ranked.slice(0, MAX_WATCHED_SERVICES).map((s) => s.id));
-  }, [selected, loading, detected, ranked]);
-
-  const picks = selected ?? [];
+  // Pre-selection is derived, not written from an effect: until the user
+  // touches anything, the picks simply ARE the top recommendations. (Writing
+  // this from an effect was a synchronous setState-in-effect, and it also
+  // rendered one frame with nothing selected.)
+  const picks =
+    selected ?? (loading || detected === undefined ? [] : recommended.map((s) => s.id));
   const atLimit = picks.length >= MAX_WATCHED_SERVICES;
 
   function toggle(serviceId: string) {
